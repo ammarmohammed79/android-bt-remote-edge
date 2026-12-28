@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "v*.*.*"
+        description: "Version tag (e.g. 0.0.9-edge)"
         required: true
         type: string
 
@@ -29,12 +29,13 @@ jobs:
       - name: Set TAG
         if: github.event_name == 'push'
         run: |
-          echo "version=$(echo '${{ github.ref_name }}' | awk -F 'v' '{print $2}')" >> $GITHUB_ENV
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
 
       - name: Set TAG
         if: github.event_name == 'workflow_dispatch'
         run: |
-          echo "version=$(echo '${{ inputs.version }}' | awk -F 'v' '{print $2}')" >> $GITHUB_ENV
+          ver="${{ inputs.version }}"
+          echo "version=${ver#v}" >> "$GITHUB_ENV"
 
       - name: Use JDK
         uses: actions/setup-java@v4
@@ -50,20 +51,57 @@ jobs:
           chmod +x ./build.sh ./src/gradlew
           ./build.sh
 
-      - name: Build
+      - name: Prepare Signing Config
+        env:
+          STORE_B64: ${{ secrets.STORE }}
+          LOCAL_B64: ${{ secrets.LOCAL }}
         run: |
           cd src
-          echo ${{ secrets.STORE }} | base64 -d > upload.jks
-          echo ${{ secrets.LOCAL }} | base64 -d > local.properties
-          ./gradlew assembleDefaultRelease bundleDefaultRelease --stacktrace
-          rm upload.jks local.properties
+          if [ -n "$STORE_B64" ] && [ -n "$LOCAL_B64" ]; then
+            echo "$STORE_B64" | base64 -d > upload.jks
+            echo "$LOCAL_B64" | base64 -d > local.properties
+          else
+            keytool -genkeypair -v \
+              -keystore upload.jks \
+              -alias btremoteedge \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android -keypass android \
+              -dname "CN=BT Remote Edge, O=Android, C=US"
+            cat > local.properties <<EOF
+          storeFile=upload.jks
+          storePassword=android
+          keyAlias=btremoteedge
+          keyPassword=android
+          EOF
+          fi
 
-      - name: Publish (GitHub)
+      - name: Build & Test
+        run: |
+          cd src
+          ./gradlew testDefaultDebugUnitTest assembleDefaultRelease --stacktrace
+          cp app/build/outputs/apk/default/release/app-default-release.apk "../BT-Remote-Edge-v${{ env.version }}.apk"
+          rm -f upload.jks local.properties
+
+      - name: Publish (GitHub Release for Komi Store)
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          name: v${{ env.version }}
+          name: BT Remote Edge v${{ env.version }}
           tag_name: v${{ env.version }}
+          body: |
+            ## BT Remote Edge — Samsung Galaxy Edge Panel Edition
+
+            Fork of [jqssun/android-bt-remote](https://github.com/jqssun/android-bt-remote) bringing full Bluetooth Classic HID Remote control directly into Samsung Galaxy's native **Edge Panels**.
+
+            ### Features
+            - Native Samsung Galaxy Edge Panel (`CocktailBar` / One UI) with **no background blur** (`labelhide="true"`) and full edge-to-edge layout
+            - Independent Package ID (`io.github.jqssun.btremote.edge`) — installs alongside the original Bluetooth Remote app without conflict
+            - Live Theme Sync with app Appearance settings (System / Light / Dark / True Black OLED / Dynamic Colors)
+            - Floating **Trackpad** overlay & floating **More Buttons** dialog
+            - High-contrast, larger icons & symbols across Remote, Mouse, and Devices tabs
+            - Arabic & English localized UI
+
+            ### Install
+            Download `BT-Remote-Edge-v${{ env.version }}.apk` below or install via **Komi Store**.
           files: |
-            src/${{ env.main_project_module }}/build/outputs/apk/default/release/app-default-release.apk
-            src/${{ env.main_project_module }}/build/outputs/bundle/defaultRelease/app-default-release.aab
+            BT-Remote-Edge-v${{ env.version }}.apk
