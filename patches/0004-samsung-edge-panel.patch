@@ -1,0 +1,3799 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ammarmohammed79 <ammarmohammed79@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 23:15:47 +0000
+Subject: [PATCH] samsung edge panel
+
+
+diff --git a/app/proguard-rules.pro b/app/proguard-rules.pro
+index 481bb43..5959969 100644
+--- a/app/proguard-rules.pro
++++ b/app/proguard-rules.pro
+@@ -18,4 +18,8 @@
+ 
+ # If you keep the line number information, uncomment this to
+ # hide the original source file name.
+-#-renamesourcefileattribute SourceFile
+\ No newline at end of file
++#-renamesourcefileattribute SourceFile
++
++# Samsung Galaxy Edge Panel (CocktailBar)
++-keep class com.atharok.btremote.presentation.edge.** { *; }
++-dontwarn com.samsung.android.cocktailbar.**
+\ No newline at end of file
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 498c507..718f3d6 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -26,6 +26,7 @@
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
++    <uses-permission android:name="com.samsung.android.providers.context.permission.WRITE_USE_APP_FEATURE_SURVEY" />
+ 
+     <application
+         android:name=".BtRemoteApplication"
+@@ -85,6 +86,35 @@
+                 android:resource="@xml/media_control_widget" />
+         </receiver>
+ 
++        <activity
++            android:name=".presentation.edge.EdgeFloatingOverlayActivity"
++            android:exported="false"
++            android:excludeFromRecents="true"
++            android:launchMode="singleInstance"
++            android:taskAffinity=""
++            android:theme="@style/Theme.BTRemote.FloatingOverlay" />
++
++        <!-- Samsung Galaxy Edge Panel (CocktailBar v1/v2) -->
++        <receiver
++            android:name=".presentation.edge.BtRemoteEdgePanelProvider"
++            android:exported="true">
++            <intent-filter>
++                <action android:name="com.samsung.android.cocktail.v2.action.COCKTAIL_UPDATE" />
++                <action android:name="com.samsung.android.cocktail.action.COCKTAIL_UPDATE" />
++                <action android:name="com.samsung.android.cocktail.action.COCKTAIL_ENABLED" />
++                <action android:name="com.samsung.android.cocktail.action.COCKTAIL_DISABLED" />
++                <action android:name="com.samsung.android.cocktail.action.COCKTAIL_VISIBILITY_CHANGED" />
++            </intent-filter>
++
++            <meta-data
++                android:name="com.samsung.android.cocktail.provider"
++                android:resource="@xml/edge_single_plus" />
++        </receiver>
++
++        <meta-data
++            android:name="com.samsung.android.cocktail.mode"
++            android:value="edge_single_plus" />
++
+     </application>
+ 
+ </manifest>
+\ No newline at end of file
+diff --git a/app/src/main/java/com/atharok/btremote/domain/usecases/BluetoothHidServiceUseCase.kt b/app/src/main/java/com/atharok/btremote/domain/usecases/BluetoothHidServiceUseCase.kt
+index ce986fa..53cd666 100644
+--- a/app/src/main/java/com/atharok/btremote/domain/usecases/BluetoothHidServiceUseCase.kt
++++ b/app/src/main/java/com/atharok/btremote/domain/usecases/BluetoothHidServiceUseCase.kt
+@@ -14,12 +14,23 @@ class BluetoothHidServiceUseCase(
+     private val dataStoreRepository: DataStoreRepository
+ ) {
+ 
+-    fun startHidProfile() {
+-        val autoConnectDeviceAddress: String
+-        runBlocking {
+-            autoConnectDeviceAddress = dataStoreRepository.getAutoConnectDeviceAddressFlow().first()
++    fun startHidProfile(overrideDeviceAddress: String? = null) {
++        val targetAddress = if (!overrideDeviceAddress.isNullOrBlank()) {
++            overrideDeviceAddress
++        } else {
++            runBlocking {
++                dataStoreRepository.getAutoConnectDeviceAddressFlow().first()
++            }
+         }
+-        bluetoothRepository.startHidProfile(autoConnectDeviceAddress)
++        bluetoothRepository.startHidProfile(targetAddress)
++    }
++
++    fun isHidProfileRegistered(): Boolean {
++        return bluetoothRepository.isBluetoothHidProfileRegistered().value
++    }
++
++    fun connectDevice(deviceAddress: String): Boolean {
++        return bluetoothRepository.connectDevice(deviceAddress)
+     }
+ 
+     fun stopHidProfile() {
+diff --git a/app/src/main/java/com/atharok/btremote/presentation/edge/BtRemoteEdgePanelProvider.kt b/app/src/main/java/com/atharok/btremote/presentation/edge/BtRemoteEdgePanelProvider.kt
+new file mode 100644
+index 0000000..3e88fbb
+--- /dev/null
++++ b/app/src/main/java/com/atharok/btremote/presentation/edge/BtRemoteEdgePanelProvider.kt
+@@ -0,0 +1,735 @@
++package com.atharok.btremote.presentation.edge
++
++import android.app.PendingIntent
++import android.bluetooth.BluetoothProfile
++import android.content.ComponentName
++import android.content.Context
++import android.content.Intent
++import android.content.res.ColorStateList
++import android.os.Build
++import android.view.View
++import android.widget.RemoteViews
++import com.atharok.btremote.R
++import com.atharok.btremote.common.utils.KEYBOARD_REPORT_ID
++import com.atharok.btremote.common.utils.MOUSE_REPORT_ID
++import com.atharok.btremote.common.utils.REMOTE_INPUT_NONE
++import com.atharok.btremote.common.utils.REMOTE_REPORT_ID
++import com.atharok.btremote.common.utils.checkBluetoothConnectPermission
++import com.atharok.btremote.common.utils.isMacAddress
++import com.atharok.btremote.domain.entities.DeviceEntity
++import com.atharok.btremote.domain.entities.remoteInput.MouseAction
++import com.atharok.btremote.domain.entities.remoteInput.RemoteButtonProperties
++import com.atharok.btremote.domain.entities.remoteInput.keyboard.KeyboardKey
++import com.atharok.btremote.domain.entities.settings.AppearanceSettings
++import com.atharok.btremote.domain.repositories.BluetoothRepository
++import com.atharok.btremote.domain.repositories.DataStoreRepository
++import com.atharok.btremote.presentation.activities.MainActivity
++import com.atharok.btremote.presentation.edge.samsung.SamsungCocktailManager
++import com.atharok.btremote.presentation.edge.samsung.SamsungCocktailProvider
++import com.atharok.btremote.presentation.services.BluetoothHidService
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.runBlocking
++import org.koin.core.component.KoinComponent
++import org.koin.core.component.inject
++
++/**
++ * Native Samsung Galaxy Edge Panel provider for Bluetooth HID Remote.
++ *
++ * Appears alongside Samsung's built-in Edge Panels in:
++ * Settings -> Display -> Edge panels -> Panels
++ */
++class BtRemoteEdgePanelProvider : SamsungCocktailProvider(), KoinComponent {
++
++    private val bluetoothRepository: BluetoothRepository by inject()
++    private val dataStoreRepository: DataStoreRepository by inject()
++
++    override fun onUpdate(
++        context: Context,
++        cocktailManager: SamsungCocktailManager,
++        cocktailIds: IntArray
++    ) {
++        val views = buildRemoteViews(context)
++        for (cocktailId in cocktailIds) {
++            cocktailManager.updateCocktail(cocktailId, views)
++        }
++    }
++
++    override fun onEnabled(context: Context) {
++        updateAll(context)
++    }
++
++    override fun onVisibilityChanged(context: Context, cocktailId: Int, visibility: Int) {
++        if (visibility == SamsungCocktailManager.COCKTAIL_VISIBILITY_SHOW) {
++            val manager = SamsungCocktailManager.getInstance(context)
++            manager.updateCocktail(cocktailId, buildRemoteViews(context))
++        }
++    }
++
++    override fun onCustomAction(
++        context: Context,
++        cocktailManager: SamsungCocktailManager,
++        intent: Intent
++    ) {
++        val action = intent.action ?: return
++        val store = EdgePanelStateStore(context)
++
++        when (action) {
++            // ---- Tabs ----
++            ACTION_TAB_REMOTE -> {
++                store.activeTab = EdgePanelTab.REMOTE
++                updateAll(context)
++            }
++            ACTION_TAB_MOUSE -> {
++                store.activeTab = EdgePanelTab.MOUSE
++                updateAll(context)
++            }
++            ACTION_TAB_DEVICES -> {
++                store.activeTab = EdgePanelTab.DEVICES
++                updateAll(context)
++            }
++            ACTION_REFRESH_DEVICES -> {
++                updateAll(context)
++            }
++
++            // ---- Connection ----
++            ACTION_QUICK_CONNECT -> handleQuickConnect(context, store)
++            ACTION_DISCONNECT -> {
++                bluetoothRepository.disconnectDevice()
++                updateAll(context)
++            }
++            ACTION_CONNECT_DEVICE -> {
++                val address = intent.getStringExtra(EXTRA_DEVICE_ADDRESS).orEmpty()
++                handleConnectDevice(context, store, address)
++            }
++
++            // ---- Remote Media & D-Pad ----
++            ACTION_PREV -> sendRemotePress(RemoteButtonProperties.PreviousTrackButton.input)
++            ACTION_PLAY_PAUSE -> sendRemotePress(RemoteButtonProperties.PlayPauseButton.input)
++            ACTION_NEXT -> sendRemotePress(RemoteButtonProperties.NextTrackButton.input)
++            ACTION_UP -> sendRemotePress(RemoteButtonProperties.MenuUpButton.input)
++            ACTION_DOWN -> sendRemotePress(RemoteButtonProperties.MenuDownButton.input)
++            ACTION_LEFT -> sendRemotePress(RemoteButtonProperties.MenuLeftButton.input)
++            ACTION_RIGHT -> sendRemotePress(RemoteButtonProperties.MenuRightButton.input)
++            ACTION_OK -> sendRemotePress(RemoteButtonProperties.MenuPickButton.input)
++            ACTION_BACK -> sendRemotePress(RemoteButtonProperties.BackButton.input)
++            ACTION_HOME -> sendRemotePress(RemoteButtonProperties.HomeButton.input)
++            ACTION_MENU -> sendRemotePress(RemoteButtonProperties.MenuButton.input)
++            ACTION_VOL_DOWN -> sendRemotePress(RemoteButtonProperties.VolumeDownButton.input)
++            ACTION_MUTE -> sendRemotePress(RemoteButtonProperties.VolumeMuteButton.input)
++            ACTION_VOL_UP -> sendRemotePress(RemoteButtonProperties.VolumeUpButton.input)
++            ACTION_POWER -> sendRemotePress(RemoteButtonProperties.PowerButton.input)
++
++            // ---- Quick Keyboard Keys ----
++            ACTION_KEY_ESC -> sendKeyboardPress(KeyboardKey.KEY_ESCAPE)
++            ACTION_KEY_TAB -> sendKeyboardPress(KeyboardKey.KEY_TAB)
++            ACTION_KEY_SPACE -> sendKeyboardPress(KeyboardKey.KEY_SPACE_BAR)
++            ACTION_KEY_BACKSPACE -> sendKeyboardPress(KeyboardKey.KEY_DELETE)
++            ACTION_KEY_ENTER -> sendKeyboardPress(KeyboardKey.KEY_ENTER)
++            ACTION_KEY_PAGE_UP -> sendKeyboardPress(KeyboardKey.KEY_PAGE_UP)
++            ACTION_KEY_PAGE_DOWN -> sendKeyboardPress(KeyboardKey.KEY_PAGE_DOWN)
++
++            // ---- Mouse Controls ----
++            ACTION_MOUSE_STEP_TOGGLE -> {
++                store.mouseStep = store.mouseStep.next()
++                updateAll(context)
++            }
++            ACTION_MOUSE_UP -> sendMouseMove(0, -store.mouseStep.pixels)
++            ACTION_MOUSE_DOWN -> sendMouseMove(0, store.mouseStep.pixels)
++            ACTION_MOUSE_LEFT -> sendMouseMove(-store.mouseStep.pixels, 0)
++            ACTION_MOUSE_RIGHT -> sendMouseMove(store.mouseStep.pixels, 0)
++            ACTION_MOUSE_LEFT_CLICK -> sendMouseClick(MouseAction.MOUSE_CLICK_LEFT)
++            ACTION_MOUSE_MIDDLE_CLICK -> sendMouseClick(MouseAction.MOUSE_CLICK_MIDDLE)
++            ACTION_MOUSE_RIGHT_CLICK -> sendMouseClick(MouseAction.MOUSE_CLICK_RIGHT)
++            ACTION_MOUSE_SCROLL_UP -> sendMouseScroll(MOUSE_SCROLL_STEP)
++            ACTION_MOUSE_SCROLL_DOWN -> sendMouseScroll(-MOUSE_SCROLL_STEP)
++        }
++    }
++
++    private fun handleQuickConnect(context: Context, store: EdgePanelStateStore) {
++        if (!checkBluetoothConnectPermission(context) || !bluetoothRepository.isBluetoothEnabled()) {
++            store.activeTab = EdgePanelTab.DEVICES
++            updateAll(context)
++            return
++        }
++
++        val lastAddress = store.lastDeviceAddress
++        if (isMacAddress(lastAddress)) {
++            BluetoothHidService.startAndConnect(context, lastAddress)
++            updateAll(context)
++        } else {
++            val bonded = bluetoothRepository.getBondedDevices()
++            if (bonded.size == 1 && isMacAddress(bonded.first().macAddress)) {
++                val target = bonded.first().macAddress
++                store.lastDeviceAddress = target
++                BluetoothHidService.startAndConnect(context, target)
++                updateAll(context)
++            } else {
++                store.activeTab = EdgePanelTab.DEVICES
++                updateAll(context)
++            }
++        }
++    }
++
++    private fun handleConnectDevice(
++        context: Context,
++        store: EdgePanelStateStore,
++        address: String
++    ) {
++        if (!isMacAddress(address)) return
++        val currentState = bluetoothRepository.getDeviceHidConnectionState().value
++        if (currentState.state == BluetoothProfile.STATE_CONNECTED) {
++            val connectedDevice = bluetoothRepository.getBondedDevices()
++                .firstOrNull { it.name == currentState.deviceName && it.macAddress.equals(address, ignoreCase = true) }
++            if (connectedDevice != null) {
++                bluetoothRepository.disconnectDevice()
++                updateAll(context)
++                return
++            }
++        }
++
++        store.lastDeviceAddress = address
++        BluetoothHidService.startAndConnect(context, address)
++        updateAll(context)
++    }
++
++    private fun sendRemotePress(bytes: ByteArray) {
++        bluetoothRepository.sendReport(REMOTE_REPORT_ID, bytes)
++        bluetoothRepository.sendReport(REMOTE_REPORT_ID, REMOTE_INPUT_NONE)
++    }
++
++    private fun sendKeyboardPress(key: KeyboardKey) {
++        bluetoothRepository.sendReport(KEYBOARD_REPORT_ID, byteArrayOf(0x00, key.byte))
++        bluetoothRepository.sendReport(KEYBOARD_REPORT_ID, REMOTE_INPUT_NONE)
++    }
++
++    private fun sendMouseMove(dx: Int, dy: Int) {
++        val xByte = dx.coerceIn(-127, 127).toByte()
++        val yByte = dy.coerceIn(-127, 127).toByte()
++        bluetoothRepository.sendReport(
++            MOUSE_REPORT_ID,
++            byteArrayOf(MouseAction.NONE.byte, xByte, yByte, 0x00)
++        )
++    }
++
++    private fun sendMouseClick(action: MouseAction) {
++        bluetoothRepository.sendReport(
++            MOUSE_REPORT_ID,
++            byteArrayOf(action.byte, 0x00, 0x00, 0x00)
++        )
++        bluetoothRepository.sendReport(
++            MOUSE_REPORT_ID,
++            byteArrayOf(MouseAction.NONE.byte, 0x00, 0x00, 0x00)
++        )
++    }
++
++    private fun sendMouseScroll(delta: Int) {
++        val wheel = delta.coerceIn(-127, 127).toByte()
++        bluetoothRepository.sendReport(
++            MOUSE_REPORT_ID,
++            byteArrayOf(MouseAction.NONE.byte, 0x00, 0x00, wheel)
++        )
++    }
++
++    private fun readAppearanceSettings(): AppearanceSettings {
++        return try {
++            runBlocking { dataStoreRepository.appearanceSettingsFlow.first() }
++        } catch (_: Exception) {
++            AppearanceSettings()
++        }
++    }
++
++    private fun buildRemoteViews(context: Context): RemoteViews {
++        val views = RemoteViews(context.packageName, R.layout.edge_panel_bt_remote)
++        val store = EdgePanelStateStore(context)
++        val palette = EdgePanelThemeResolver.resolve(context, readAppearanceSettings())
++        val hidState = bluetoothRepository.getDeviceHidConnectionState().value
++        val isConnected = hidState.state == BluetoothProfile.STATE_CONNECTED
++        val isConnecting = hidState.state == BluetoothProfile.STATE_CONNECTING
++
++        // ---- Apply App Theme Palette ----
++        applyTheme(views, palette)
++
++        // ---- Header status ----
++        when {
++            isConnected -> {
++                views.setImageViewResource(R.id.edge_status_dot, R.drawable.edge_status_dot_connected)
++                views.setTextViewText(
++                    R.id.edge_header_title,
++                    hidState.deviceName.ifBlank { context.getString(R.string.edge_panel_name) }
++                )
++                views.setTextViewText(
++                    R.id.edge_header_status,
++                    context.getString(R.string.edge_status_connected_badge)
++                )
++                views.setTextColor(R.id.edge_header_status, palette.connectedBadgeColor)
++                views.setViewVisibility(R.id.edge_btn_disconnect, View.VISIBLE)
++                views.setViewVisibility(R.id.edge_remote_connect_cta, View.GONE)
++            }
++            isConnecting -> {
++                views.setImageViewResource(R.id.edge_status_dot, R.drawable.edge_status_dot_connecting)
++                views.setTextViewText(R.id.edge_header_title, context.getString(R.string.edge_panel_name))
++                views.setTextViewText(
++                    R.id.edge_header_status,
++                    context.getString(R.string.edge_status_connecting)
++                )
++                views.setTextColor(R.id.edge_header_status, palette.secondaryTextColor)
++                views.setViewVisibility(R.id.edge_btn_disconnect, View.GONE)
++                views.setViewVisibility(R.id.edge_remote_connect_cta, View.GONE)
++            }
++            else -> {
++                views.setImageViewResource(R.id.edge_status_dot, R.drawable.edge_status_dot_disconnected)
++                views.setTextViewText(R.id.edge_header_title, context.getString(R.string.edge_panel_name))
++                views.setTextViewText(
++                    R.id.edge_header_status,
++                    context.getString(R.string.connected_off)
++                )
++                views.setTextColor(R.id.edge_header_status, palette.secondaryTextColor)
++                views.setViewVisibility(R.id.edge_btn_disconnect, View.GONE)
++                views.setViewVisibility(R.id.edge_remote_connect_cta, View.VISIBLE)
++            }
++        }
++
++        // ---- Header buttons ----
++        views.setOnClickPendingIntent(
++            R.id.edge_btn_disconnect,
++            actionPendingIntent(context, ACTION_DISCONNECT, 100)
++        )
++        views.setOnClickPendingIntent(
++            R.id.edge_btn_open_app,
++            openAppPendingIntent(context, 101)
++        )
++
++        // ---- Tabs ----
++        val activeTab = store.activeTab
++        bindTabStyle(views, R.id.edge_tab_remote, activeTab == EdgePanelTab.REMOTE, palette)
++        bindTabStyle(views, R.id.edge_tab_mouse, activeTab == EdgePanelTab.MOUSE, palette)
++        bindTabStyle(views, R.id.edge_tab_devices, activeTab == EdgePanelTab.DEVICES, palette)
++
++        views.setOnClickPendingIntent(R.id.edge_tab_remote, actionPendingIntent(context, ACTION_TAB_REMOTE, 110))
++        views.setOnClickPendingIntent(R.id.edge_tab_mouse, actionPendingIntent(context, ACTION_TAB_MOUSE, 111))
++        views.setOnClickPendingIntent(R.id.edge_tab_devices, actionPendingIntent(context, ACTION_TAB_DEVICES, 112))
++
++        views.setViewVisibility(
++            R.id.edge_section_remote,
++            if (activeTab == EdgePanelTab.REMOTE) View.VISIBLE else View.GONE
++        )
++        views.setViewVisibility(
++            R.id.edge_section_mouse,
++            if (activeTab == EdgePanelTab.MOUSE) View.VISIBLE else View.GONE
++        )
++        views.setViewVisibility(
++            R.id.edge_section_devices,
++            if (activeTab == EdgePanelTab.DEVICES) View.VISIBLE else View.GONE
++        )
++
++        // ---- Remote controls bindings ----
++        views.setOnClickPendingIntent(R.id.edge_remote_connect_cta, actionPendingIntent(context, ACTION_QUICK_CONNECT, 115))
++        views.setOnClickPendingIntent(R.id.edge_btn_prev, actionPendingIntent(context, ACTION_PREV, 200))
++        views.setOnClickPendingIntent(R.id.edge_btn_play_pause, actionPendingIntent(context, ACTION_PLAY_PAUSE, 201))
++        views.setOnClickPendingIntent(R.id.edge_btn_next, actionPendingIntent(context, ACTION_NEXT, 202))
++        views.setOnClickPendingIntent(R.id.edge_btn_esc, actionPendingIntent(context, ACTION_KEY_ESC, 203))
++        views.setOnClickPendingIntent(R.id.edge_btn_up, actionPendingIntent(context, ACTION_UP, 204))
++        views.setOnClickPendingIntent(R.id.edge_btn_power, actionPendingIntent(context, ACTION_POWER, 205))
++        views.setOnClickPendingIntent(R.id.edge_btn_left, actionPendingIntent(context, ACTION_LEFT, 206))
++        views.setOnClickPendingIntent(R.id.edge_btn_ok, actionPendingIntent(context, ACTION_OK, 207))
++        views.setOnClickPendingIntent(R.id.edge_btn_right, actionPendingIntent(context, ACTION_RIGHT, 208))
++        views.setOnClickPendingIntent(R.id.edge_btn_back, actionPendingIntent(context, ACTION_BACK, 209))
++        views.setOnClickPendingIntent(R.id.edge_btn_down, actionPendingIntent(context, ACTION_DOWN, 210))
++        views.setOnClickPendingIntent(R.id.edge_btn_home, actionPendingIntent(context, ACTION_HOME, 211))
++        views.setOnClickPendingIntent(R.id.edge_btn_vol_down, actionPendingIntent(context, ACTION_VOL_DOWN, 212))
++        views.setOnClickPendingIntent(R.id.edge_btn_mute, actionPendingIntent(context, ACTION_MUTE, 213))
++        views.setOnClickPendingIntent(R.id.edge_btn_vol_up, actionPendingIntent(context, ACTION_VOL_UP, 214))
++        views.setOnClickPendingIntent(R.id.edge_btn_menu, actionPendingIntent(context, ACTION_MENU, 215))
++        views.setOnClickPendingIntent(R.id.edge_btn_key_tab, actionPendingIntent(context, ACTION_KEY_TAB, 216))
++        views.setOnClickPendingIntent(R.id.edge_btn_key_space, actionPendingIntent(context, ACTION_KEY_SPACE, 217))
++        views.setOnClickPendingIntent(R.id.edge_btn_key_backspace, actionPendingIntent(context, ACTION_KEY_BACKSPACE, 218))
++        views.setOnClickPendingIntent(R.id.edge_btn_key_enter, actionPendingIntent(context, ACTION_KEY_ENTER, 219))
++        views.setOnClickPendingIntent(
++            R.id.edge_btn_more_buttons,
++            floatingOverlayPendingIntent(context, EdgeFloatingOverlayActivity.MODE_MORE_BUTTONS, 220)
++        )
++
++        // ---- Mouse controls bindings ----
++        val stepTextRes = when (store.mouseStep) {
++            EdgeMouseStep.SMALL -> R.string.edge_mouse_step_small
++            EdgeMouseStep.MEDIUM -> R.string.edge_mouse_step_medium
++            EdgeMouseStep.LARGE -> R.string.edge_mouse_step_large
++        }
++        views.setTextViewText(R.id.edge_mouse_step_toggle, context.getString(stepTextRes))
++        views.setOnClickPendingIntent(R.id.edge_mouse_step_toggle, actionPendingIntent(context, ACTION_MOUSE_STEP_TOGGLE, 300))
++        views.setOnClickPendingIntent(R.id.edge_mouse_scroll_up, actionPendingIntent(context, ACTION_MOUSE_SCROLL_UP, 301))
++        views.setOnClickPendingIntent(R.id.edge_mouse_up, actionPendingIntent(context, ACTION_MOUSE_UP, 302))
++        views.setOnClickPendingIntent(R.id.edge_mouse_page_up, actionPendingIntent(context, ACTION_KEY_PAGE_UP, 303))
++        views.setOnClickPendingIntent(R.id.edge_mouse_left, actionPendingIntent(context, ACTION_MOUSE_LEFT, 304))
++        views.setOnClickPendingIntent(R.id.edge_mouse_center_click, actionPendingIntent(context, ACTION_MOUSE_LEFT_CLICK, 305))
++        views.setOnClickPendingIntent(R.id.edge_mouse_right, actionPendingIntent(context, ACTION_MOUSE_RIGHT, 306))
++        views.setOnClickPendingIntent(R.id.edge_mouse_scroll_down, actionPendingIntent(context, ACTION_MOUSE_SCROLL_DOWN, 307))
++        views.setOnClickPendingIntent(R.id.edge_mouse_down, actionPendingIntent(context, ACTION_MOUSE_DOWN, 308))
++        views.setOnClickPendingIntent(R.id.edge_mouse_page_down, actionPendingIntent(context, ACTION_KEY_PAGE_DOWN, 309))
++        views.setOnClickPendingIntent(R.id.edge_mouse_left_click, actionPendingIntent(context, ACTION_MOUSE_LEFT_CLICK, 310))
++        views.setOnClickPendingIntent(R.id.edge_mouse_middle_click, actionPendingIntent(context, ACTION_MOUSE_MIDDLE_CLICK, 311))
++        views.setOnClickPendingIntent(R.id.edge_mouse_right_click, actionPendingIntent(context, ACTION_MOUSE_RIGHT_CLICK, 312))
++        views.setOnClickPendingIntent(
++            R.id.edge_mouse_open_trackpad,
++            floatingOverlayPendingIntent(context, EdgeFloatingOverlayActivity.MODE_TRACKPAD, 313)
++        )
++
++        // ---- Paired devices section ----
++        views.setOnClickPendingIntent(R.id.edge_devices_refresh, actionPendingIntent(context, ACTION_REFRESH_DEVICES, 400))
++        views.setOnClickPendingIntent(R.id.edge_devices_open_app, openAppPendingIntent(context, 401))
++        bindPairedDevices(context, views, store, palette, isConnected, hidState.deviceName)
++
++        return views
++    }
++
++    private fun applyTheme(views: RemoteViews, palette: EdgePanelPalette) {
++        views.setInt(R.id.edge_panel_root, "setBackgroundResource", palette.panelBgRes)
++        views.setTextColor(R.id.edge_header_title, palette.primaryTextColor)
++        views.setTextColor(R.id.edge_devices_section_title, palette.secondaryTextColor)
++        views.setTextColor(R.id.edge_devices_empty_msg, palette.secondaryTextColor)
++        views.setInt(R.id.edge_devices_empty_msg, "setBackgroundResource", palette.deviceItemBgRes)
++
++        // More Buttons row
++        views.setInt(R.id.edge_btn_more_buttons, "setBackgroundResource", palette.buttonBgRes)
++        views.setInt(R.id.edge_btn_more_icon, "setColorFilter", palette.iconTintColor)
++        views.setTextColor(R.id.edge_btn_more_text, palette.keyTextColor)
++
++        // Circle header / refresh buttons
++        for (id in CIRCLE_ICON_BUTTON_IDS) {
++            views.setInt(id, "setBackgroundResource", palette.circleBtnBgRes)
++            views.setInt(id, "setColorFilter", palette.iconTintColor)
++        }
++
++        // Danger buttons (Disconnect & Power)
++        for (id in DANGER_ICON_BUTTON_IDS) {
++            views.setInt(id, "setBackgroundResource", palette.dangerBtnBgRes)
++            views.setInt(id, "setColorFilter", palette.dangerIconTintColor)
++        }
++
++        // Standard icon buttons
++        for (id in STANDARD_ICON_BUTTON_IDS) {
++            views.setInt(id, "setBackgroundResource", palette.buttonBgRes)
++            views.setInt(id, "setColorFilter", palette.iconTintColor)
++        }
++
++        // Standard text key buttons
++        for (id in STANDARD_TEXT_BUTTON_IDS) {
++            views.setInt(id, "setBackgroundResource", palette.buttonBgRes)
++            views.setTextColor(id, palette.keyTextColor)
++        }
++
++        // Primary accent buttons (OK, Connect CTA, Center Mouse Click, Open Trackpad, Pair Device)
++        for (id in PRIMARY_ACCENT_VIEW_IDS) {
++            applyAccentTint(views, id, palette.dynamicAccentColor)
++        }
++    }
++
++    private fun applyAccentTint(views: RemoteViews, viewId: Int, accentColor: Int?) {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
++            val tint = accentColor?.let { ColorStateList.valueOf(it) }
++            views.setColorStateList(viewId, "setBackgroundTintList", tint)
++        }
++    }
++
++    private fun bindTabStyle(
++        views: RemoteViews,
++        viewId: Int,
++        isActive: Boolean,
++        palette: EdgePanelPalette
++    ) {
++        views.setInt(
++            viewId,
++            "setBackgroundResource",
++            if (isActive) R.drawable.edge_tab_active_bg else palette.inactiveTabBgRes
++        )
++        views.setTextColor(
++            viewId,
++            if (isActive) 0xFFFFFFFF.toInt() else palette.inactiveTabTextColor
++        )
++        applyAccentTint(views, viewId, if (isActive) palette.dynamicAccentColor else null)
++    }
++
++    private fun bindPairedDevices(
++        context: Context,
++        views: RemoteViews,
++        store: EdgePanelStateStore,
++        palette: EdgePanelPalette,
++        isConnected: Boolean,
++        connectedDeviceName: String
++    ) {
++        val hasPermission = checkBluetoothConnectPermission(context)
++        val isBtEnabled = bluetoothRepository.isBluetoothEnabled()
++
++        val devices: List<DeviceEntity> = if (hasPermission && isBtEnabled) {
++            val lastAddr = store.lastDeviceAddress
++            bluetoothRepository.getBondedDevices()
++                .sortedWith(
++                    compareByDescending<DeviceEntity> {
++                        isConnected && it.name == connectedDeviceName
++                    }.thenByDescending {
++                        it.macAddress.equals(lastAddr, ignoreCase = true)
++                    }.thenBy { it.name.lowercase() }
++                )
++        } else {
++            emptyList()
++        }
++
++        if (!hasPermission) {
++            views.setViewVisibility(R.id.edge_devices_empty_msg, View.VISIBLE)
++            views.setTextViewText(
++                R.id.edge_devices_empty_msg,
++                context.getString(R.string.bluetooth_permission_message)
++            )
++        } else if (!isBtEnabled) {
++            views.setViewVisibility(R.id.edge_devices_empty_msg, View.VISIBLE)
++            views.setTextViewText(
++                R.id.edge_devices_empty_msg,
++                context.getString(R.string.bluetooth_disabled_info)
++            )
++        } else if (devices.isEmpty()) {
++            views.setViewVisibility(R.id.edge_devices_empty_msg, View.VISIBLE)
++            views.setTextViewText(
++                R.id.edge_devices_empty_msg,
++                context.getString(R.string.no_device_registered)
++            )
++        } else {
++            views.setViewVisibility(R.id.edge_devices_empty_msg, View.GONE)
++        }
++
++        for (i in DEVICE_SLOTS.indices) {
++            val slot = DEVICE_SLOTS[i]
++            val device = devices.getOrNull(i)
++            if (device == null) {
++                views.setViewVisibility(slot.containerId, View.GONE)
++            } else {
++                val isThisConnected = isConnected && device.name == connectedDeviceName
++                views.setViewVisibility(slot.containerId, View.VISIBLE)
++                views.setInt(slot.iconId, "setColorFilter", palette.iconTintColor)
++                views.setTextViewText(slot.nameId, device.name)
++                views.setTextColor(slot.nameId, palette.primaryTextColor)
++                views.setTextViewText(
++                    slot.badgeId,
++                    context.getString(
++                        if (isThisConnected) R.string.edge_status_connected_badge
++                        else R.string.edge_status_tap_badge
++                    )
++                )
++                views.setTextColor(
++                    slot.badgeId,
++                    if (isThisConnected) palette.connectedBadgeColor else palette.tapBadgeColor
++                )
++                views.setInt(
++                    slot.containerId,
++                    "setBackgroundResource",
++                    if (isThisConnected) palette.deviceItemConnectedBgRes else palette.deviceItemBgRes
++                )
++                views.setOnClickPendingIntent(
++                    slot.containerId,
++                    connectDevicePendingIntent(context, device.macAddress, 500 + i)
++                )
++            }
++        }
++    }
++
++    private fun actionPendingIntent(
++        context: Context,
++        action: String,
++        requestCode: Int
++    ): PendingIntent {
++        val intent = Intent(context, BtRemoteEdgePanelProvider::class.java).apply {
++            this.action = action
++        }
++        return PendingIntent.getBroadcast(
++            context,
++            requestCode,
++            intent,
++            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
++        )
++    }
++
++    private fun connectDevicePendingIntent(
++        context: Context,
++        macAddress: String,
++        requestCode: Int
++    ): PendingIntent {
++        val intent = Intent(context, BtRemoteEdgePanelProvider::class.java).apply {
++            action = ACTION_CONNECT_DEVICE
++            putExtra(EXTRA_DEVICE_ADDRESS, macAddress)
++        }
++        return PendingIntent.getBroadcast(
++            context,
++            requestCode,
++            intent,
++            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
++        )
++    }
++
++    private fun openAppPendingIntent(context: Context, requestCode: Int): PendingIntent {
++        val intent = Intent(context, MainActivity::class.java).apply {
++            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
++        }
++        return PendingIntent.getActivity(
++            context,
++            requestCode,
++            intent,
++            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
++        )
++    }
++
++    private fun floatingOverlayPendingIntent(
++        context: Context,
++        mode: String,
++        requestCode: Int
++    ): PendingIntent {
++        val intent = EdgeFloatingOverlayActivity.createIntent(context, mode)
++        return PendingIntent.getActivity(
++            context,
++            requestCode,
++            intent,
++            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
++        )
++    }
++
++    private data class DeviceSlotIds(
++        val containerId: Int,
++        val iconId: Int,
++        val nameId: Int,
++        val badgeId: Int
++    )
++
++    companion object {
++        private const val MOUSE_SCROLL_STEP = 3
++
++        const val EXTRA_DEVICE_ADDRESS = "extra_edge_device_address"
++
++        const val ACTION_TAB_REMOTE = "com.atharok.btremote.edge.ACTION_TAB_REMOTE"
++        const val ACTION_TAB_MOUSE = "com.atharok.btremote.edge.ACTION_TAB_MOUSE"
++        const val ACTION_TAB_DEVICES = "com.atharok.btremote.edge.ACTION_TAB_DEVICES"
++        const val ACTION_REFRESH_DEVICES = "com.atharok.btremote.edge.ACTION_REFRESH_DEVICES"
++        const val ACTION_QUICK_CONNECT = "com.atharok.btremote.edge.ACTION_QUICK_CONNECT"
++        const val ACTION_DISCONNECT = "com.atharok.btremote.edge.ACTION_DISCONNECT"
++        const val ACTION_CONNECT_DEVICE = "com.atharok.btremote.edge.ACTION_CONNECT_DEVICE"
++
++        const val ACTION_PREV = "com.atharok.btremote.edge.ACTION_PREV"
++        const val ACTION_PLAY_PAUSE = "com.atharok.btremote.edge.ACTION_PLAY_PAUSE"
++        const val ACTION_NEXT = "com.atharok.btremote.edge.ACTION_NEXT"
++        const val ACTION_UP = "com.atharok.btremote.edge.ACTION_UP"
++        const val ACTION_DOWN = "com.atharok.btremote.edge.ACTION_DOWN"
++        const val ACTION_LEFT = "com.atharok.btremote.edge.ACTION_LEFT"
++        const val ACTION_RIGHT = "com.atharok.btremote.edge.ACTION_RIGHT"
++        const val ACTION_OK = "com.atharok.btremote.edge.ACTION_OK"
++        const val ACTION_BACK = "com.atharok.btremote.edge.ACTION_BACK"
++        const val ACTION_HOME = "com.atharok.btremote.edge.ACTION_HOME"
++        const val ACTION_MENU = "com.atharok.btremote.edge.ACTION_MENU"
++        const val ACTION_VOL_DOWN = "com.atharok.btremote.edge.ACTION_VOL_DOWN"
++        const val ACTION_MUTE = "com.atharok.btremote.edge.ACTION_MUTE"
++        const val ACTION_VOL_UP = "com.atharok.btremote.edge.ACTION_VOL_UP"
++        const val ACTION_POWER = "com.atharok.btremote.edge.ACTION_POWER"
++
++        const val ACTION_KEY_ESC = "com.atharok.btremote.edge.ACTION_KEY_ESC"
++        const val ACTION_KEY_TAB = "com.atharok.btremote.edge.ACTION_KEY_TAB"
++        const val ACTION_KEY_SPACE = "com.atharok.btremote.edge.ACTION_KEY_SPACE"
++        const val ACTION_KEY_BACKSPACE = "com.atharok.btremote.edge.ACTION_KEY_BACKSPACE"
++        const val ACTION_KEY_ENTER = "com.atharok.btremote.edge.ACTION_KEY_ENTER"
++        const val ACTION_KEY_PAGE_UP = "com.atharok.btremote.edge.ACTION_KEY_PAGE_UP"
++        const val ACTION_KEY_PAGE_DOWN = "com.atharok.btremote.edge.ACTION_KEY_PAGE_DOWN"
++
++        const val ACTION_MOUSE_STEP_TOGGLE = "com.atharok.btremote.edge.ACTION_MOUSE_STEP_TOGGLE"
++        const val ACTION_MOUSE_UP = "com.atharok.btremote.edge.ACTION_MOUSE_UP"
++        const val ACTION_MOUSE_DOWN = "com.atharok.btremote.edge.ACTION_MOUSE_DOWN"
++        const val ACTION_MOUSE_LEFT = "com.atharok.btremote.edge.ACTION_MOUSE_LEFT"
++        const val ACTION_MOUSE_RIGHT = "com.atharok.btremote.edge.ACTION_MOUSE_RIGHT"
++        const val ACTION_MOUSE_LEFT_CLICK = "com.atharok.btremote.edge.ACTION_MOUSE_LEFT_CLICK"
++        const val ACTION_MOUSE_MIDDLE_CLICK = "com.atharok.btremote.edge.ACTION_MOUSE_MIDDLE_CLICK"
++        const val ACTION_MOUSE_RIGHT_CLICK = "com.atharok.btremote.edge.ACTION_MOUSE_RIGHT_CLICK"
++        const val ACTION_MOUSE_SCROLL_UP = "com.atharok.btremote.edge.ACTION_MOUSE_SCROLL_UP"
++        const val ACTION_MOUSE_SCROLL_DOWN = "com.atharok.btremote.edge.ACTION_MOUSE_SCROLL_DOWN"
++
++        private val CIRCLE_ICON_BUTTON_IDS = intArrayOf(
++            R.id.edge_btn_open_app,
++            R.id.edge_devices_refresh
++        )
++
++        private val DANGER_ICON_BUTTON_IDS = intArrayOf(
++            R.id.edge_btn_disconnect,
++            R.id.edge_btn_power
++        )
++
++        private val STANDARD_ICON_BUTTON_IDS = intArrayOf(
++            R.id.edge_btn_prev,
++            R.id.edge_btn_play_pause,
++            R.id.edge_btn_next,
++            R.id.edge_btn_up,
++            R.id.edge_btn_left,
++            R.id.edge_btn_right,
++            R.id.edge_btn_back,
++            R.id.edge_btn_down,
++            R.id.edge_btn_home,
++            R.id.edge_btn_vol_down,
++            R.id.edge_btn_mute,
++            R.id.edge_btn_vol_up,
++            R.id.edge_btn_menu,
++            R.id.edge_mouse_up,
++            R.id.edge_mouse_left,
++            R.id.edge_mouse_right,
++            R.id.edge_mouse_down
++        )
++
++        private val STANDARD_TEXT_BUTTON_IDS = intArrayOf(
++            R.id.edge_btn_esc,
++            R.id.edge_btn_key_tab,
++            R.id.edge_btn_key_space,
++            R.id.edge_btn_key_backspace,
++            R.id.edge_btn_key_enter,
++            R.id.edge_mouse_step_toggle,
++            R.id.edge_mouse_scroll_up,
++            R.id.edge_mouse_page_up,
++            R.id.edge_mouse_scroll_down,
++            R.id.edge_mouse_page_down,
++            R.id.edge_mouse_left_click,
++            R.id.edge_mouse_middle_click,
++            R.id.edge_mouse_right_click
++        )
++
++        private val PRIMARY_ACCENT_VIEW_IDS = intArrayOf(
++            R.id.edge_remote_connect_cta,
++            R.id.edge_btn_ok,
++            R.id.edge_mouse_center_click,
++            R.id.edge_mouse_open_trackpad,
++            R.id.edge_devices_open_app
++        )
++
++        private val DEVICE_SLOTS = listOf(
++            DeviceSlotIds(R.id.edge_device_slot_0, R.id.edge_device_icon_0, R.id.edge_device_name_0, R.id.edge_device_badge_0),
++            DeviceSlotIds(R.id.edge_device_slot_1, R.id.edge_device_icon_1, R.id.edge_device_name_1, R.id.edge_device_badge_1),
++            DeviceSlotIds(R.id.edge_device_slot_2, R.id.edge_device_icon_2, R.id.edge_device_name_2, R.id.edge_device_badge_2),
++            DeviceSlotIds(R.id.edge_device_slot_3, R.id.edge_device_icon_3, R.id.edge_device_name_3, R.id.edge_device_badge_3),
++            DeviceSlotIds(R.id.edge_device_slot_4, R.id.edge_device_icon_4, R.id.edge_device_name_4, R.id.edge_device_badge_4),
++            DeviceSlotIds(R.id.edge_device_slot_5, R.id.edge_device_icon_5, R.id.edge_device_name_5, R.id.edge_device_badge_5)
++        )
++
++        fun isEnabled(context: Context): Boolean {
++            val manager = SamsungCocktailManager.getInstance(context)
++            if (!manager.isAvailable) return false
++            val component = ComponentName(context, BtRemoteEdgePanelProvider::class.java)
++            return manager.isEnabledCocktail(component)
++        }
++
++        fun updateAll(context: Context, switchToRemoteOnConnect: Boolean = false) {
++            val manager = SamsungCocktailManager.getInstance(context)
++            if (!manager.isAvailable) return
++            val component = ComponentName(context, BtRemoteEdgePanelProvider::class.java)
++            val cocktailIds = manager.getCocktailIds(component)
++            if (cocktailIds.isEmpty()) return
++
++            if (switchToRemoteOnConnect) {
++                val store = EdgePanelStateStore(context)
++                if (store.activeTab == EdgePanelTab.DEVICES) {
++                    store.activeTab = EdgePanelTab.REMOTE
++                }
++            }
++
++            BtRemoteEdgePanelProvider().onUpdate(context, manager, cocktailIds)
++        }
++    }
++}
+diff --git a/app/src/main/java/com/atharok/btremote/presentation/edge/EdgeFloatingOverlayActivity.kt b/app/src/main/java/com/atharok/btremote/presentation/edge/EdgeFloatingOverlayActivity.kt
+new file mode 100644
+index 0000000..a87d97c
+--- /dev/null
++++ b/app/src/main/java/com/atharok/btremote/presentation/edge/EdgeFloatingOverlayActivity.kt
+@@ -0,0 +1,210 @@
++package com.atharok.btremote.presentation.edge
++
++import android.content.Context
++import android.content.Intent
++import android.os.Bundle
++import androidx.activity.ComponentActivity
++import androidx.activity.compose.setContent
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.interaction.MutableInteractionSource
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.rounded.Close
++import androidx.compose.material3.Icon
++import androidx.compose.material3.IconButton
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Surface
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.dp
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import com.atharok.btremote.R
++import com.atharok.btremote.domain.entities.settings.AppearanceSettings
++import com.atharok.btremote.domain.entities.settings.RemoteSettings
++import com.atharok.btremote.domain.repositories.BluetoothRepository
++import com.atharok.btremote.presentation.viewmodel.RemoteViewModel
++import com.atharok.btremote.presentation.viewmodel.SettingsViewModel
++import com.atharok.btremote.ui.theme.BtRemoteTheme
++import com.atharok.btremote.ui.views.mouse.MousePadLayout
++import com.atharok.btremote.ui.views.remote.MoreButtonsDialog
++import org.koin.android.ext.android.inject
++import org.koin.androidx.compose.koinViewModel
++
++/**
++ * Translucent floating popup Activity launched from the Samsung Edge Panel.
++ * Displays ONLY the requested floating panel (Trackpad or More Buttons)
++ * over the current screen while matching the app's configured theme.
++ */
++class EdgeFloatingOverlayActivity : ComponentActivity() {
++
++    private val bluetoothRepository: BluetoothRepository by inject()
++    private val overlayModeState = mutableStateOf(MODE_TRACKPAD)
++
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        overlayModeState.value = intent?.getStringExtra(EXTRA_OVERLAY_MODE) ?: MODE_TRACKPAD
++
++        setContent {
++            val settingsViewModel: SettingsViewModel = koinViewModel()
++            val remoteViewModel: RemoteViewModel = koinViewModel()
++
++            val appearanceSettings by settingsViewModel
++                .appearanceSettingsFlow
++                .collectAsStateWithLifecycle(initialValue = AppearanceSettings())
++            val remoteSettings by remoteViewModel
++                .remoteSettingsFlow
++                .collectAsStateWithLifecycle(initialValue = RemoteSettings())
++            val hidState by bluetoothRepository
++                .getDeviceHidConnectionState()
++                .collectAsStateWithLifecycle()
++
++            BtRemoteTheme(appearance = appearanceSettings.copy(useFullScreen = false)) {
++                when (overlayModeState.value) {
++                    MODE_MORE_BUTTONS -> {
++                        MoreButtonsDialog(
++                            sendRemoteKeyReport = remoteViewModel.sendRemoteReport,
++                            sendKeyboardKeyReport = remoteViewModel.sendKeyboardReport,
++                            onDismissRequest = { finish() }
++                        )
++                    }
++
++                    else -> {
++                        FloatingTrackpadOverlay(
++                            title = hidState.deviceName.ifBlank { stringResource(id = R.string.touchpad) },
++                            remoteSettings = remoteSettings,
++                            sendMouseInput = remoteViewModel.sendMouseReport,
++                            onDismiss = { finish() }
++                        )
++                    }
++                }
++            }
++        }
++    }
++
++    override fun onNewIntent(intent: Intent) {
++        super.onNewIntent(intent)
++        setIntent(intent)
++        overlayModeState.value = intent.getStringExtra(EXTRA_OVERLAY_MODE) ?: MODE_TRACKPAD
++    }
++
++    override fun finish() {
++        super.finish()
++        @Suppress("DEPRECATION")
++        overridePendingTransition(0, 0)
++    }
++
++    companion object {
++        const val EXTRA_OVERLAY_MODE = "extra_edge_overlay_mode"
++        const val MODE_TRACKPAD = "trackpad"
++        const val MODE_MORE_BUTTONS = "more_buttons"
++
++        fun createIntent(context: Context, mode: String): Intent {
++            return Intent(context, EdgeFloatingOverlayActivity::class.java).apply {
++                putExtra(EXTRA_OVERLAY_MODE, mode)
++                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
++                    Intent.FLAG_ACTIVITY_NO_ANIMATION or
++                    Intent.FLAG_ACTIVITY_CLEAR_TOP
++            }
++        }
++    }
++}
++
++@Composable
++private fun FloatingTrackpadOverlay(
++    title: String,
++    remoteSettings: RemoteSettings,
++    sendMouseInput: (com.atharok.btremote.domain.entities.remoteInput.MouseAction, Float, Float, Float) -> Unit,
++    onDismiss: () -> Unit
++) {
++    val outsideInteraction = remember { MutableInteractionSource() }
++    val cardInteraction = remember { MutableInteractionSource() }
++
++    Box(
++        modifier = Modifier
++            .fillMaxSize()
++            .clickable(
++                interactionSource = outsideInteraction,
++                indication = null,
++                onClick = onDismiss
++            ),
++        contentAlignment = Alignment.Center
++    ) {
++        Surface(
++            modifier = Modifier
++                .fillMaxWidth(0.92f)
++                .height(410.dp)
++                .clickable(
++                    interactionSource = cardInteraction,
++                    indication = null,
++                    onClick = {}
++                ),
++            shape = RoundedCornerShape(24.dp),
++            color = MaterialTheme.colorScheme.background,
++            tonalElevation = 6.dp,
++            shadowElevation = 14.dp
++        ) {
++            Column(
++                modifier = Modifier
++                    .fillMaxSize()
++                    .padding(horizontal = 12.dp, vertical = 10.dp)
++            ) {
++                Row(
++                    modifier = Modifier
++                        .fillMaxWidth()
++                        .padding(start = 6.dp, bottom = 6.dp),
++                    verticalAlignment = Alignment.CenterVertically,
++                    horizontalArrangement = Arrangement.SpaceBetween
++                ) {
++                    Text(
++                        text = title,
++                        style = MaterialTheme.typography.titleMedium,
++                        fontWeight = FontWeight.SemiBold,
++                        color = MaterialTheme.colorScheme.onBackground,
++                        maxLines = 1,
++                        overflow = TextOverflow.Ellipsis,
++                        modifier = Modifier.weight(1f)
++                    )
++
++                    IconButton(
++                        onClick = onDismiss,
++                        modifier = Modifier.size(34.dp)
++                    ) {
++                        Icon(
++                            imageVector = Icons.Rounded.Close,
++                            contentDescription = stringResource(id = R.string.close),
++                            tint = MaterialTheme.colorScheme.onSurfaceVariant
++                        )
++                    }
++                }
++
++                MousePadLayout(
++                    mouseSpeed = remoteSettings.mouseSpeed,
++                    scrollSpeed = remoteSettings.mouseScrollSpeed,
++                    shouldInvertMouseScrollingDirection = remoteSettings.shouldInvertMouseScrollingDirection,
++                    useGyroscope = remoteSettings.useGyroscope,
++                    sendMouseInput = sendMouseInput,
++                    modifier = Modifier
++                        .fillMaxWidth()
++                        .weight(1f)
++                )
++            }
++        }
++    }
++}
+diff --git a/app/src/main/java/com/atharok/btremote/presentation/edge/EdgePanelStateStore.kt b/app/src/main/java/com/atharok/btremote/presentation/edge/EdgePanelStateStore.kt
+new file mode 100644
+index 0000000..2ce6e0a
+--- /dev/null
++++ b/app/src/main/java/com/atharok/btremote/presentation/edge/EdgePanelStateStore.kt
+@@ -0,0 +1,66 @@
++package com.atharok.btremote.presentation.edge
++
++import android.content.Context
++import android.content.SharedPreferences
++
++enum class EdgePanelTab(val key: String) {
++    REMOTE("remote"),
++    MOUSE("mouse"),
++    DEVICES("devices");
++
++    companion object {
++        fun fromKey(key: String?): EdgePanelTab =
++            entries.firstOrNull { it.key == key } ?: REMOTE
++    }
++}
++
++enum class EdgeMouseStep(val pixels: Int) {
++    SMALL(12),
++    MEDIUM(32),
++    LARGE(72);
++
++    fun next(): EdgeMouseStep = when (this) {
++        SMALL -> MEDIUM
++        MEDIUM -> LARGE
++        LARGE -> SMALL
++    }
++
++    companion object {
++        fun fromOrdinal(ordinal: Int): EdgeMouseStep =
++            entries.getOrElse(ordinal) { MEDIUM }
++    }
++}
++
++/**
++ * Synchronous lightweight preferences store for Samsung Edge Panel UI state.
++ */
++class EdgePanelStateStore(context: Context) {
++
++    private val prefs: SharedPreferences =
++        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
++
++    var activeTab: EdgePanelTab
++        get() = EdgePanelTab.fromKey(prefs.getString(KEY_ACTIVE_TAB, EdgePanelTab.REMOTE.key))
++        set(value) {
++            prefs.edit().putString(KEY_ACTIVE_TAB, value.key).apply()
++        }
++
++    var mouseStep: EdgeMouseStep
++        get() = EdgeMouseStep.fromOrdinal(prefs.getInt(KEY_MOUSE_STEP, EdgeMouseStep.MEDIUM.ordinal))
++        set(value) {
++            prefs.edit().putInt(KEY_MOUSE_STEP, value.ordinal).apply()
++        }
++
++    var lastDeviceAddress: String
++        get() = prefs.getString(KEY_LAST_DEVICE_ADDRESS, "") ?: ""
++        set(value) {
++            prefs.edit().putString(KEY_LAST_DEVICE_ADDRESS, value).apply()
++        }
++
++    companion object {
++        private const val PREFS_NAME = "bt_remote_edge_panel_prefs"
++        private const val KEY_ACTIVE_TAB = "active_tab"
++        private const val KEY_MOUSE_STEP = "mouse_step"
++        private const val KEY_LAST_DEVICE_ADDRESS = "last_device_address"
++    }
++}
+diff --git a/app/src/main/java/com/atharok/btremote/presentation/edge/EdgePanelThemeResolver.kt b/app/src/main/java/com/atharok/btremote/presentation/edge/EdgePanelThemeResolver.kt
+new file mode 100644
+index 0000000..bf04627
+--- /dev/null
++++ b/app/src/main/java/com/atharok/btremote/presentation/edge/EdgePanelThemeResolver.kt
+@@ -0,0 +1,123 @@
++package com.atharok.btremote.presentation.edge
++
++import android.content.Context
++import android.content.res.Configuration
++import android.os.Build
++import androidx.annotation.ColorInt
++import androidx.annotation.DrawableRes
++import androidx.core.content.ContextCompat
++import com.atharok.btremote.R
++import com.atharok.btremote.domain.entities.settings.AppearanceSettings
++import com.atharok.btremote.domain.entities.settings.ThemeEntity
++
++data class EdgePanelPalette(
++    val isDark: Boolean,
++    val isTrueBlack: Boolean,
++    @param:DrawableRes val panelBgRes: Int,
++    @param:DrawableRes val buttonBgRes: Int,
++    @param:DrawableRes val circleBtnBgRes: Int,
++    @param:DrawableRes val dangerBtnBgRes: Int,
++    @param:DrawableRes val inactiveTabBgRes: Int,
++    @param:DrawableRes val deviceItemBgRes: Int,
++    @param:DrawableRes val deviceItemConnectedBgRes: Int,
++    @param:ColorInt val primaryTextColor: Int,
++    @param:ColorInt val secondaryTextColor: Int,
++    @param:ColorInt val keyTextColor: Int,
++    @param:ColorInt val inactiveTabTextColor: Int,
++    @param:ColorInt val iconTintColor: Int,
++    @param:ColorInt val dangerIconTintColor: Int,
++    @param:ColorInt val tapBadgeColor: Int,
++    @param:ColorInt val connectedBadgeColor: Int,
++    @param:ColorInt val dynamicAccentColor: Int?
++)
++
++object EdgePanelThemeResolver {
++
++    fun isSystemInDarkMode(context: Context): Boolean {
++        val nightModeFlags = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
++        return nightModeFlags == Configuration.UI_MODE_NIGHT_YES
++    }
++
++    fun resolve(
++        context: Context,
++        appearance: AppearanceSettings
++    ): EdgePanelPalette {
++        val isDark = resolveDarkMode(appearance.theme, isSystemInDarkMode(context))
++        val dynamicAccent = if (appearance.useDynamicColors && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
++            try {
++                val colorRes = if (isDark) {
++                    android.R.color.system_accent1_500
++                } else {
++                    android.R.color.system_accent1_600
++                }
++                ContextCompat.getColor(context, colorRes)
++            } catch (_: Exception) {
++                null
++            }
++        } else {
++            null
++        }
++        return buildPalette(
++            isDark = isDark,
++            useBlackForDark = appearance.useBlackColorForDarkTheme,
++            dynamicAccentColor = dynamicAccent
++        )
++    }
++
++    internal fun resolveDarkMode(theme: ThemeEntity, systemInDarkMode: Boolean): Boolean = when (theme) {
++        ThemeEntity.SYSTEM -> systemInDarkMode
++        ThemeEntity.LIGHT -> false
++        ThemeEntity.DARK -> true
++    }
++
++    internal fun buildPalette(
++        isDark: Boolean,
++        useBlackForDark: Boolean,
++        @ColorInt dynamicAccentColor: Int?
++    ): EdgePanelPalette {
++        val isTrueBlack = isDark && useBlackForDark
++        return if (!isDark) {
++            EdgePanelPalette(
++                isDark = false,
++                isTrueBlack = false,
++                panelBgRes = R.drawable.edge_bg_light,
++                buttonBgRes = R.drawable.edge_btn_bg_light,
++                circleBtnBgRes = R.drawable.edge_btn_circle_light,
++                dangerBtnBgRes = R.drawable.edge_btn_danger_light,
++                inactiveTabBgRes = R.drawable.edge_tab_inactive_light,
++                deviceItemBgRes = R.drawable.edge_device_item_light,
++                deviceItemConnectedBgRes = R.drawable.edge_device_item_connected_light,
++                primaryTextColor = 0xFF111418.toInt(),
++                secondaryTextColor = 0xFF525A68.toInt(),
++                keyTextColor = 0xFF111418.toInt(),
++                inactiveTabTextColor = 0xFF333945.toInt(),
++                iconTintColor = 0xFF111418.toInt(),
++                dangerIconTintColor = 0xFFC62828.toInt(),
++                tapBadgeColor = dynamicAccentColor ?: 0xFF2563EB.toInt(),
++                connectedBadgeColor = 0xFF0F9D6E.toInt(),
++                dynamicAccentColor = dynamicAccentColor
++            )
++        } else {
++            EdgePanelPalette(
++                isDark = true,
++                isTrueBlack = isTrueBlack,
++                panelBgRes = if (isTrueBlack) R.drawable.edge_bg_black else R.drawable.edge_bg_dark,
++                buttonBgRes = if (isTrueBlack) R.drawable.edge_btn_bg_black else R.drawable.edge_btn_bg,
++                circleBtnBgRes = if (isTrueBlack) R.drawable.edge_btn_circle_black else R.drawable.edge_btn_circle_bg,
++                dangerBtnBgRes = R.drawable.edge_btn_danger_bg,
++                inactiveTabBgRes = R.drawable.edge_tab_inactive_bg,
++                deviceItemBgRes = if (isTrueBlack) R.drawable.edge_device_item_black else R.drawable.edge_device_item_bg,
++                deviceItemConnectedBgRes = R.drawable.edge_device_item_connected_bg,
++                primaryTextColor = 0xFFFFFFFF.toInt(),
++                secondaryTextColor = 0xFFC2CAD6.toInt(),
++                keyTextColor = 0xFFFFFFFF.toInt(),
++                inactiveTabTextColor = 0xFFE2E8F0.toInt(),
++                iconTintColor = 0xFFFFFFFF.toInt(),
++                dangerIconTintColor = 0xFFFF7A7A.toInt(),
++                tapBadgeColor = dynamicAccentColor ?: 0xFF60A5FA.toInt(),
++                connectedBadgeColor = 0xFF34D399.toInt(),
++                dynamicAccentColor = dynamicAccentColor
++            )
++        }
++    }
++}
+diff --git a/app/src/main/java/com/atharok/btremote/presentation/edge/samsung/SamsungCocktailManager.kt b/app/src/main/java/com/atharok/btremote/presentation/edge/samsung/SamsungCocktailManager.kt
+new file mode 100644
+index 0000000..e3c52f8
+--- /dev/null
++++ b/app/src/main/java/com/atharok/btremote/presentation/edge/samsung/SamsungCocktailManager.kt
+@@ -0,0 +1,295 @@
++package com.atharok.btremote.presentation.edge.samsung
++
++import android.content.ComponentName
++import android.content.Context
++import android.content.Intent
++import android.content.pm.PackageManager
++import android.os.Build
++import android.provider.Settings
++import android.util.Log
++import android.widget.RemoteViews
++import java.lang.reflect.Method
++
++/**
++ * Pure-Kotlin compatibility wrapper around Samsung's native CocktailBar framework
++ * (`com.samsung.android.cocktailbar.SemCocktailBarManager` on One UI / SEP devices,
++ * with fallback to `com.samsung.android.cocktailbar.CocktailBarManager` on legacy devices).
++ *
++ * Avoids closed-source proprietary JAR dependencies and deprecated telemetry broadcasts
++ * while remaining binary-compatible with Samsung Galaxy Edge Panel hosts.
++ */
++class SamsungCocktailManager private constructor(
++    private val context: Context
++) {
++    private val backend: CocktailBackend? = createBackend(context.applicationContext)
++
++    val isAvailable: Boolean
++        get() = backend != null
++
++    fun getCocktailIds(provider: ComponentName): IntArray {
++        val currentBackend = backend ?: return IntArray(0)
++        return try {
++            currentBackend.getCocktailIds(provider)
++        } catch (t: Throwable) {
++            Log.w(TAG, "getCocktailIds failed", t)
++            IntArray(0)
++        }
++    }
++
++    fun isEnabledCocktail(provider: ComponentName): Boolean {
++        val currentBackend = backend ?: return false
++        return try {
++            currentBackend.isEnabledCocktail(provider)
++        } catch (t: Throwable) {
++            Log.w(TAG, "isEnabledCocktail failed", t)
++            getCocktailIds(provider).isNotEmpty()
++        }
++    }
++
++    fun updateCocktail(
++        cocktailId: Int,
++        contentView: RemoteViews,
++        helpView: RemoteViews? = null
++    ): Boolean {
++        val currentBackend = backend ?: return false
++        return try {
++            currentBackend.updateCocktail(cocktailId, contentView, helpView)
++            true
++        } catch (t: Throwable) {
++            Log.w(TAG, "updateCocktail($cocktailId) failed", t)
++            false
++        }
++    }
++
++    fun partiallyUpdateCocktail(cocktailId: Int, contentView: RemoteViews): Boolean {
++        val currentBackend = backend ?: return false
++        return try {
++            currentBackend.partiallyUpdateCocktail(cocktailId, contentView)
++            true
++        } catch (t: Throwable) {
++            Log.w(TAG, "partiallyUpdateCocktail($cocktailId) failed", t)
++            updateCocktail(cocktailId, contentView, null)
++        }
++    }
++
++    fun notifyCocktailViewDataChanged(cocktailId: Int, viewId: Int) {
++        val currentBackend = backend ?: return
++        try {
++            currentBackend.notifyCocktailViewDataChanged(cocktailId, viewId)
++        } catch (t: Throwable) {
++            Log.w(TAG, "notifyCocktailViewDataChanged failed", t)
++        }
++    }
++
++    private interface CocktailBackend {
++        fun getCocktailIds(provider: ComponentName): IntArray
++        fun isEnabledCocktail(provider: ComponentName): Boolean
++        fun updateCocktail(cocktailId: Int, contentView: RemoteViews, helpView: RemoteViews?)
++        fun partiallyUpdateCocktail(cocktailId: Int, contentView: RemoteViews)
++        fun notifyCocktailViewDataChanged(cocktailId: Int, viewId: Int)
++    }
++
++    private class ReflectionCocktailBackend(
++        private val managerInstance: Any,
++        private val managerClass: Class<*>
++    ) : CocktailBackend {
++
++        private val getCocktailIdsMethod: Method? = findMethod(
++            managerClass,
++            "getCocktailIds",
++            ComponentName::class.java
++        )
++
++        private val isCocktailEnabledMethod: Method? =
++            findMethod(managerClass, "isCocktailEnabled", ComponentName::class.java)
++                ?: findMethod(managerClass, "isEnabledCocktail", ComponentName::class.java)
++
++        private val updateCocktail5ArgsMethod: Method? = findMethod(
++            managerClass,
++            "updateCocktail",
++            Int::class.javaPrimitiveType!!,
++            Int::class.javaPrimitiveType!!,
++            Int::class.javaPrimitiveType!!,
++            RemoteViews::class.java,
++            RemoteViews::class.java
++        )
++
++        private val updateCocktailView2ArgsMethod: Method? = findMethod(
++            managerClass,
++            "updateCocktailView",
++            Int::class.javaPrimitiveType!!,
++            RemoteViews::class.java
++        )
++
++        private val partiallyUpdateMethod: Method? =
++            findMethod(
++                managerClass,
++                "partiallyUpdateCocktail",
++                Int::class.javaPrimitiveType!!,
++                RemoteViews::class.java
++            ) ?: updateCocktailView2ArgsMethod
++
++        private val notifyDataChangedMethod: Method? = findMethod(
++            managerClass,
++            "notifyCocktailViewDataChanged",
++            Int::class.javaPrimitiveType!!,
++            Int::class.javaPrimitiveType!!
++        )
++
++        override fun getCocktailIds(provider: ComponentName): IntArray {
++            val result = getCocktailIdsMethod?.invoke(managerInstance, provider)
++            return (result as? IntArray) ?: IntArray(0)
++        }
++
++        override fun isEnabledCocktail(provider: ComponentName): Boolean {
++            val method = isCocktailEnabledMethod
++            if (method != null) {
++                val result = method.invoke(managerInstance, provider)
++                if (result is Boolean) return result
++            }
++            return getCocktailIds(provider).isNotEmpty()
++        }
++
++        override fun updateCocktail(
++            cocktailId: Int,
++            contentView: RemoteViews,
++            helpView: RemoteViews?
++        ) {
++            if (updateCocktail5ArgsMethod != null) {
++                updateCocktail5ArgsMethod.invoke(
++                    managerInstance,
++                    cocktailId,
++                    COCKTAIL_DISPLAY_POLICY_GENERAL,
++                    COCKTAIL_CATEGORY_GLOBAL,
++                    contentView,
++                    helpView
++                )
++            } else if (updateCocktailView2ArgsMethod != null) {
++                updateCocktailView2ArgsMethod.invoke(managerInstance, cocktailId, contentView)
++            } else {
++                throw NoSuchMethodException("No compatible updateCocktail method on ${managerClass.name}")
++            }
++        }
++
++        override fun partiallyUpdateCocktail(cocktailId: Int, contentView: RemoteViews) {
++            if (partiallyUpdateMethod != null) {
++                partiallyUpdateMethod.invoke(managerInstance, cocktailId, contentView)
++            } else {
++                updateCocktail(cocktailId, contentView, null)
++            }
++        }
++
++        override fun notifyCocktailViewDataChanged(cocktailId: Int, viewId: Int) {
++            notifyDataChangedMethod?.invoke(managerInstance, cocktailId, viewId)
++        }
++    }
++
++    companion object {
++        private const val TAG = "SamsungCocktailManager"
++
++        const val COCKTAIL_VISIBILITY_SHOW = 1
++        const val COCKTAIL_VISIBILITY_HIDE = 2
++
++        const val COCKTAIL_DISPLAY_POLICY_GENERAL = 1
++        const val COCKTAIL_CATEGORY_GLOBAL = 1
++
++        private const val SEM_COCKTAIL_BAR_MANAGER = "com.samsung.android.cocktailbar.SemCocktailBarManager"
++        private const val LEGACY_COCKTAIL_BAR_MANAGER = "com.samsung.android.cocktailbar.CocktailBarManager"
++        private const val COCKTAIL_BAR_SERVICE_PACKAGE = "com.samsung.android.app.cocktailbarservice"
++
++        @Volatile
++        private var instance: SamsungCocktailManager? = null
++
++        fun getInstance(context: Context): SamsungCocktailManager {
++            return instance ?: synchronized(this) {
++                instance ?: SamsungCocktailManager(context.applicationContext).also { instance = it }
++            }
++        }
++
++        fun isSupported(context: Context): Boolean {
++            if (getInstance(context).isAvailable) return true
++            return isCocktailBarServiceInstalled(context)
++        }
++
++        fun isSamsungDevice(): Boolean {
++            return Build.MANUFACTURER.equals("samsung", ignoreCase = true) ||
++                Build.BRAND.equals("samsung", ignoreCase = true)
++        }
++
++        fun isCocktailBarServiceInstalled(context: Context): Boolean {
++            return try {
++                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
++                    context.packageManager.getPackageInfo(
++                        COCKTAIL_BAR_SERVICE_PACKAGE,
++                        PackageManager.PackageInfoFlags.of(0)
++                    )
++                } else {
++                    @Suppress("DEPRECATION")
++                    context.packageManager.getPackageInfo(COCKTAIL_BAR_SERVICE_PACKAGE, 0)
++                }
++                true
++            } catch (_: Exception) {
++                false
++            }
++        }
++
++        /**
++         * Opens Samsung's native Edge Panels settings screen if available,
++         * falling back gracefully to Android Display settings.
++         */
++        fun openEdgePanelSettings(context: Context): Boolean {
++            val candidates = listOf(
++                Intent().setClassName(
++                    COCKTAIL_BAR_SERVICE_PACKAGE,
++                    "com.samsung.android.app.cocktailbarservice.settings.CocktailBarSettingsActivity"
++                ),
++                Intent().setClassName(
++                    COCKTAIL_BAR_SERVICE_PACKAGE,
++                    "com.samsung.android.app.cocktailbarservice.settings.EdgePanelsSettingsActivity"
++                ),
++                Intent().setClassName(
++                    "com.android.settings",
++                    "com.samsung.android.settings.display.EdgeScreenSettings"
++                ),
++                Intent("com.samsung.android.app.cocktailbarservice.action.EDGE_PANELS_SETTINGS"),
++                Intent(Settings.ACTION_DISPLAY_SETTINGS)
++            )
++
++            for (intent in candidates) {
++                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++                try {
++                    context.startActivity(intent)
++                    return true
++                } catch (_: Exception) {
++                    // Try next candidate
++                }
++            }
++            return false
++        }
++
++        private fun createBackend(context: Context): CocktailBackend? {
++            return tryCreateReflectionBackend(context, SEM_COCKTAIL_BAR_MANAGER)
++                ?: tryCreateReflectionBackend(context, LEGACY_COCKTAIL_BAR_MANAGER)
++        }
++
++        private fun tryCreateReflectionBackend(context: Context, className: String): CocktailBackend? {
++            return try {
++                val clazz = Class.forName(className)
++                val getInstanceMethod = clazz.getMethod("getInstance", Context::class.java)
++                val manager = getInstanceMethod.invoke(null, context) ?: return null
++                ReflectionCocktailBackend(manager, clazz)
++            } catch (t: Throwable) {
++                Log.d(TAG, "CocktailBar backend $className unavailable: ${t.javaClass.simpleName}")
++                null
++            }
++        }
++
++        private fun findMethod(clazz: Class<*>, name: String, vararg paramTypes: Class<*>): Method? {
++            return try {
++                clazz.getMethod(name, *paramTypes)
++            } catch (_: NoSuchMethodException) {
++                null
++            }
++        }
++    }
++}
+diff --git a/app/src/main/java/com/atharok/btremote/presentation/edge/samsung/SamsungCocktailProvider.kt b/app/src/main/java/com/atharok/btremote/presentation/edge/samsung/SamsungCocktailProvider.kt
+new file mode 100644
+index 0000000..6edbc49
+--- /dev/null
++++ b/app/src/main/java/com/atharok/btremote/presentation/edge/samsung/SamsungCocktailProvider.kt
+@@ -0,0 +1,74 @@
++package com.atharok.btremote.presentation.edge.samsung
++
++import android.content.BroadcastReceiver
++import android.content.Context
++import android.content.Intent
++
++/**
++ * Base BroadcastReceiver for Samsung Galaxy Edge Panels (CocktailBar v1/v2).
++ *
++ * Mirrors the exact Intent actions and extras dispatched by Samsung's
++ * `com.samsung.android.app.cocktailbarservice` host.
++ */
++abstract class SamsungCocktailProvider : BroadcastReceiver() {
++
++    override fun onReceive(context: Context, intent: Intent) {
++        val action = intent.action ?: return
++        val manager = SamsungCocktailManager.getInstance(context)
++
++        when (action) {
++            ACTION_COCKTAIL_UPDATE,
++            ACTION_COCKTAIL_UPDATE_V2 -> {
++                val extras = intent.extras
++                val cocktailIds = if (extras != null && extras.containsKey(EXTRA_COCKTAIL_IDS)) {
++                    extras.getIntArray(EXTRA_COCKTAIL_IDS)
++                } else {
++                    null
++                }
++                if (cocktailIds != null && cocktailIds.isNotEmpty()) {
++                    onUpdate(context, manager, cocktailIds)
++                }
++            }
++
++            ACTION_COCKTAIL_ENABLED -> onEnabled(context)
++
++            ACTION_COCKTAIL_DISABLED -> onDisabled(context)
++
++            ACTION_COCKTAIL_VISIBILITY_CHANGED -> {
++                val extras = intent.extras
++                if (extras != null &&
++                    extras.containsKey(EXTRA_COCKTAIL_ID) &&
++                    extras.containsKey(EXTRA_COCKTAIL_VISIBILITY)
++                ) {
++                    val cocktailId = extras.getInt(EXTRA_COCKTAIL_ID)
++                    val visibility = extras.getInt(EXTRA_COCKTAIL_VISIBILITY)
++                    onVisibilityChanged(context, cocktailId, visibility)
++                }
++            }
++
++            else -> onCustomAction(context, manager, intent)
++        }
++    }
++
++    open fun onUpdate(context: Context, cocktailManager: SamsungCocktailManager, cocktailIds: IntArray) {}
++
++    open fun onEnabled(context: Context) {}
++
++    open fun onDisabled(context: Context) {}
++
++    open fun onVisibilityChanged(context: Context, cocktailId: Int, visibility: Int) {}
++
++    open fun onCustomAction(context: Context, cocktailManager: SamsungCocktailManager, intent: Intent) {}
++
++    companion object {
++        const val ACTION_COCKTAIL_UPDATE = "com.samsung.android.cocktail.action.COCKTAIL_UPDATE"
++        const val ACTION_COCKTAIL_UPDATE_V2 = "com.samsung.android.cocktail.v2.action.COCKTAIL_UPDATE"
++        const val ACTION_COCKTAIL_ENABLED = "com.samsung.android.cocktail.action.COCKTAIL_ENABLED"
++        const val ACTION_COCKTAIL_DISABLED = "com.samsung.android.cocktail.action.COCKTAIL_DISABLED"
++        const val ACTION_COCKTAIL_VISIBILITY_CHANGED = "com.samsung.android.cocktail.action.COCKTAIL_VISIBILITY_CHANGED"
++
++        const val EXTRA_COCKTAIL_IDS = "cocktailIds"
++        const val EXTRA_COCKTAIL_ID = "cocktailId"
++        const val EXTRA_COCKTAIL_VISIBILITY = "cocktailVisibility"
++    }
++}
+diff --git a/app/src/main/java/com/atharok/btremote/presentation/services/BluetoothHidService.kt b/app/src/main/java/com/atharok/btremote/presentation/services/BluetoothHidService.kt
+index 7649c06..970051b 100644
+--- a/app/src/main/java/com/atharok/btremote/presentation/services/BluetoothHidService.kt
++++ b/app/src/main/java/com/atharok/btremote/presentation/services/BluetoothHidService.kt
+@@ -6,7 +6,9 @@ import android.app.NotificationManager
+ import android.app.PendingIntent
+ import android.app.Service
+ import android.bluetooth.BluetoothProfile.STATE_CONNECTED
++import android.bluetooth.BluetoothProfile.STATE_CONNECTING
+ import android.bluetooth.BluetoothProfile.STATE_DISCONNECTED
++import android.bluetooth.BluetoothProfile.STATE_DISCONNECTING
+ import android.content.Context
+ import android.content.Intent
+ import android.os.Binder
+@@ -19,6 +21,7 @@ import com.atharok.btremote.common.utils.NOTIFICATION_CHANNEL_ID
+ import com.atharok.btremote.common.utils.NOTIFICATION_ID
+ import com.atharok.btremote.domain.usecases.BluetoothHidServiceUseCase
+ import com.atharok.btremote.presentation.activities.MainActivity
++import com.atharok.btremote.presentation.edge.BtRemoteEdgePanelProvider
+ import com.atharok.btremote.presentation.glance.MediaControlWidget
+ import com.atharok.btremote.presentation.services.NotificationBroadcastReceiver.Companion.ACTION_BACK
+ import com.atharok.btremote.presentation.services.NotificationBroadcastReceiver.Companion.ACTION_DISCONNECT
+@@ -62,6 +65,13 @@ class BluetoothHidService : Service() {
+                             currentConnectionState = STATE_CONNECTED
+                         }
+                         MediaControlWidget().updateAll(this@BluetoothHidService)
++                        BtRemoteEdgePanelProvider.updateAll(
++                            context = this@BluetoothHidService,
++                            switchToRemoteOnConnect = true
++                        )
++                    }
++                    STATE_CONNECTING, STATE_DISCONNECTING -> {
++                        BtRemoteEdgePanelProvider.updateAll(this@BluetoothHidService)
+                     }
+                     STATE_DISCONNECTED -> {
+                         if(currentConnectionState != STATE_DISCONNECTED) {
+@@ -69,6 +79,7 @@ class BluetoothHidService : Service() {
+                             currentConnectionState = STATE_DISCONNECTED
+                         }
+                         MediaControlWidget().updateAll(this@BluetoothHidService)
++                        BtRemoteEdgePanelProvider.updateAll(this@BluetoothHidService)
+                     }
+                 }
+             }
+@@ -77,6 +88,7 @@ class BluetoothHidService : Service() {
+ 
+     override fun onDestroy() {
+         stopBluetoothHidProfile()
++        BtRemoteEdgePanelProvider.updateAll(this)
+         super.onDestroy()
+     }
+ 
+@@ -90,7 +102,12 @@ class BluetoothHidService : Service() {
+     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+         try {
+             startForeground(NOTIFICATION_ID, createNotification())
+-            startBluetoothHidProfile()
++            val connectAddress = intent?.getStringExtra(EXTRA_CONNECT_DEVICE_ADDRESS)
++            if (!connectAddress.isNullOrBlank() && useCase.isHidProfileRegistered()) {
++                useCase.connectDevice(connectAddress)
++            } else {
++                startBluetoothHidProfile(connectAddress)
++            }
+         } catch (exception: Exception) {
+             stopSelf()
+         }
+@@ -204,8 +221,8 @@ class BluetoothHidService : Service() {
+ 
+     // ---- Bluetooth HID Profile ----
+ 
+-    private fun startBluetoothHidProfile() {
+-        useCase.startHidProfile()
++    private fun startBluetoothHidProfile(overrideDeviceAddress: String? = null) {
++        useCase.startHidProfile(overrideDeviceAddress)
+     }
+ 
+     private fun stopBluetoothHidProfile() {
+@@ -215,11 +232,20 @@ class BluetoothHidService : Service() {
+     }
+ 
+     companion object {
++        const val EXTRA_CONNECT_DEVICE_ADDRESS = "extra_connect_device_address"
++
+         fun start(context: Context) {
+             val serviceIntent = Intent(context, BluetoothHidService::class.java)
+             context.startForegroundService(serviceIntent)
+         }
+ 
++        fun startAndConnect(context: Context, deviceAddress: String) {
++            val serviceIntent = Intent(context, BluetoothHidService::class.java).apply {
++                putExtra(EXTRA_CONNECT_DEVICE_ADDRESS, deviceAddress)
++            }
++            context.startForegroundService(serviceIntent)
++        }
++
+         fun stop(context: Context) {
+             val serviceIntent = Intent(context, BluetoothHidService::class.java)
+             context.stopService(serviceIntent)
+diff --git a/app/src/main/java/com/atharok/btremote/ui/screens/SettingsScreen.kt b/app/src/main/java/com/atharok/btremote/ui/screens/SettingsScreen.kt
+index 0c364ec..69a6bf9 100644
+--- a/app/src/main/java/com/atharok/btremote/ui/screens/SettingsScreen.kt
++++ b/app/src/main/java/com/atharok/btremote/ui/screens/SettingsScreen.kt
+@@ -27,6 +27,7 @@ import androidx.compose.material3.SegmentedButton
+ import androidx.compose.material3.Slider
+ import androidx.compose.material3.Switch
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
+@@ -54,6 +55,8 @@ import com.atharok.btremote.domain.entities.remoteInput.keyboard.KeyboardLanguag
+ import com.atharok.btremote.domain.entities.settings.AppearanceSettings
+ import com.atharok.btremote.domain.entities.settings.RemoteSettings
+ import com.atharok.btremote.domain.entities.settings.ThemeEntity
++import com.atharok.btremote.presentation.edge.BtRemoteEdgePanelProvider
++import com.atharok.btremote.presentation.edge.samsung.SamsungCocktailManager
+ import com.atharok.btremote.presentation.viewmodel.SettingsViewModel
+ import com.atharok.btremote.ui.components.AppScaffold
+ import com.atharok.btremote.ui.components.FadeAnimatedContent
+@@ -75,6 +78,14 @@ fun SettingsScreen(
+     val appearanceSettings by settingsViewModel
+         .appearanceSettingsFlow.collectAsStateWithLifecycle(AppearanceSettings())
+ 
++    LaunchedEffect(
++        appearanceSettings.theme,
++        appearanceSettings.useBlackColorForDarkTheme,
++        appearanceSettings.useDynamicColors
++    ) {
++        BtRemoteEdgePanelProvider.updateAll(context)
++    }
++
+     val remoteSettings by settingsViewModel
+         .remoteSettingsFlow.collectAsStateWithLifecycle(RemoteSettings())
+ 
+@@ -464,6 +475,34 @@ fun SettingsScreen(
+                     )
+             )
+ 
++            // ---- Samsung Edge Panel ----
++
++            val isEdgeSupported = remember(context) { SamsungCocktailManager.isSupported(context) }
++            val isEdgeEnabled = remember(context) {
++                isEdgeSupported && BtRemoteEdgePanelProvider.isEnabled(context)
++            }
++            val edgeStatusText = when {
++                isEdgeEnabled -> stringResource(id = R.string.edge_settings_status_enabled)
++                isEdgeSupported -> stringResource(id = R.string.edge_settings_status_disabled)
++                else -> stringResource(id = R.string.edge_settings_status_unsupported)
++            }
++
++            Column(
++                modifier = Modifier
++                    .clickable {
++                        SamsungCocktailManager.openEdgePanelSettings(context)
++                    }
++                    .fillMaxWidth()
++                    .padding(
++                        horizontal = horizontalPadding,
++                        vertical = verticalPadding
++                    ),
++                verticalArrangement = Arrangement.spacedBy(dimensionResource(id = R.dimen.padding_min))
++            ) {
++                TextNormal(text = stringResource(id = R.string.edge_settings_open))
++                TextNormalSecondary(text = edgeStatusText)
++            }
++
+             HorizontalDivider(
+                 modifier = Modifier
+                     .fillMaxWidth()
+diff --git a/app/src/main/res/drawable/edge_bg_black.xml b/app/src/main/res/drawable/edge_bg_black.xml
+new file mode 100644
+index 0000000..ea41bc6
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_bg_black.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shape xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shape="rectangle">
++    <solid android:color="#000000" />
++</shape>
+diff --git a/app/src/main/res/drawable/edge_bg_dark.xml b/app/src/main/res/drawable/edge_bg_dark.xml
+new file mode 100644
+index 0000000..d203c8e
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_bg_dark.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shape xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shape="rectangle">
++    <solid android:color="#181B22" />
++</shape>
+diff --git a/app/src/main/res/drawable/edge_bg_light.xml b/app/src/main/res/drawable/edge_bg_light.xml
+new file mode 100644
+index 0000000..31538c1
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_bg_light.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shape xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shape="rectangle">
++    <solid android:color="#F4F6FA" />
++</shape>
+diff --git a/app/src/main/res/drawable/edge_btn_bg.xml b/app/src/main/res/drawable/edge_btn_bg.xml
+new file mode 100644
+index 0000000..07ac3a6
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_btn_bg.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ripple xmlns:android="http://schemas.android.com/apk/res/android"
++    android:color="#4DFFFFFF">
++    <item>
++        <shape android:shape="rectangle">
++            <solid android:color="#24FFFFFF" />
++            <corners android:radius="18dp" />
++        </shape>
++    </item>
++</ripple>
+diff --git a/app/src/main/res/drawable/edge_btn_bg_black.xml b/app/src/main/res/drawable/edge_btn_bg_black.xml
+new file mode 100644
+index 0000000..1477ea1
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_btn_bg_black.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ripple xmlns:android="http://schemas.android.com/apk/res/android"
++    android:color="#40FFFFFF">
++    <item>
++        <shape android:shape="rectangle">
++            <solid android:color="#1C2029" />
++            <corners android:radius="18dp" />
++        </shape>
++    </item>
++</ripple>
+diff --git a/app/src/main/res/drawable/edge_btn_bg_light.xml b/app/src/main/res/drawable/edge_btn_bg_light.xml
+new file mode 100644
+index 0000000..de4139e
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_btn_bg_light.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ripple xmlns:android="http://schemas.android.com/apk/res/android"
++    android:color="#26000000">
++    <item>
++        <shape android:shape="rectangle">
++            <solid android:color="#E4E8F1" />
++            <corners android:radius="18dp" />
++        </shape>
++    </item>
++</ripple>
+diff --git a/app/src/main/res/drawable/edge_btn_circle_bg.xml b/app/src/main/res/drawable/edge_btn_circle_bg.xml
+new file mode 100644
+index 0000000..537c782
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_btn_circle_bg.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ripple xmlns:android="http://schemas.android.com/apk/res/android"
++    android:color="#4DFFFFFF">
++    <item>
++        <shape android:shape="oval">
++            <solid android:color="#26FFFFFF" />
++        </shape>
++    </item>
++</ripple>
+diff --git a/app/src/main/res/drawable/edge_btn_circle_black.xml b/app/src/main/res/drawable/edge_btn_circle_black.xml
+new file mode 100644
+index 0000000..351c3d6
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_btn_circle_black.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ripple xmlns:android="http://schemas.android.com/apk/res/android"
++    android:color="#40FFFFFF">
++    <item>
++        <shape android:shape="oval">
++            <solid android:color="#1C2029" />
++        </shape>
++    </item>
++</ripple>
+diff --git a/app/src/main/res/drawable/edge_btn_circle_light.xml b/app/src/main/res/drawable/edge_btn_circle_light.xml
+new file mode 100644
+index 0000000..1896213
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_btn_circle_light.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ripple xmlns:android="http://schemas.android.com/apk/res/android"
++    android:color="#26000000">
++    <item>
++        <shape android:shape="oval">
++            <solid android:color="#E4E8F1" />
++        </shape>
++    </item>
++</ripple>
+diff --git a/app/src/main/res/drawable/edge_btn_danger_bg.xml b/app/src/main/res/drawable/edge_btn_danger_bg.xml
+new file mode 100644
+index 0000000..7140ad0
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_btn_danger_bg.xml
+@@ -0,0 +1,13 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ripple xmlns:android="http://schemas.android.com/apk/res/android"
++    android:color="#66FF5252">
++    <item>
++        <shape android:shape="rectangle">
++            <solid android:color="#33FF5252" />
++            <corners android:radius="18dp" />
++            <stroke
++                android:width="1dp"
++                android:color="#55FF5252" />
++        </shape>
++    </item>
++</ripple>
+diff --git a/app/src/main/res/drawable/edge_btn_danger_light.xml b/app/src/main/res/drawable/edge_btn_danger_light.xml
+new file mode 100644
+index 0000000..117e576
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_btn_danger_light.xml
+@@ -0,0 +1,13 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ripple xmlns:android="http://schemas.android.com/apk/res/android"
++    android:color="#33D32F2F">
++    <item>
++        <shape android:shape="rectangle">
++            <solid android:color="#1EE53935" />
++            <corners android:radius="18dp" />
++            <stroke
++                android:width="1dp"
++                android:color="#4DE53935" />
++        </shape>
++    </item>
++</ripple>
+diff --git a/app/src/main/res/drawable/edge_btn_ok_bg.xml b/app/src/main/res/drawable/edge_btn_ok_bg.xml
+new file mode 100644
+index 0000000..4aa9e93
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_btn_ok_bg.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ripple xmlns:android="http://schemas.android.com/apk/res/android"
++    android:color="#66FFFFFF">
++    <item>
++        <shape android:shape="oval">
++            <solid android:color="#3E8BFF" />
++        </shape>
++    </item>
++</ripple>
+diff --git a/app/src/main/res/drawable/edge_btn_primary_bg.xml b/app/src/main/res/drawable/edge_btn_primary_bg.xml
+new file mode 100644
+index 0000000..fd1b888
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_btn_primary_bg.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ripple xmlns:android="http://schemas.android.com/apk/res/android"
++    android:color="#66FFFFFF">
++    <item>
++        <shape android:shape="rectangle">
++            <solid android:color="#3E8BFF" />
++            <corners android:radius="18dp" />
++        </shape>
++    </item>
++</ripple>
+diff --git a/app/src/main/res/drawable/edge_device_item_bg.xml b/app/src/main/res/drawable/edge_device_item_bg.xml
+new file mode 100644
+index 0000000..33071b2
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_device_item_bg.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ripple xmlns:android="http://schemas.android.com/apk/res/android"
++    android:color="#4DFFFFFF">
++    <item>
++        <shape android:shape="rectangle">
++            <solid android:color="#1EFFFFFF" />
++            <corners android:radius="14dp" />
++        </shape>
++    </item>
++</ripple>
+diff --git a/app/src/main/res/drawable/edge_device_item_black.xml b/app/src/main/res/drawable/edge_device_item_black.xml
+new file mode 100644
+index 0000000..b175445
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_device_item_black.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ripple xmlns:android="http://schemas.android.com/apk/res/android"
++    android:color="#40FFFFFF">
++    <item>
++        <shape android:shape="rectangle">
++            <solid android:color="#181C24" />
++            <corners android:radius="16dp" />
++        </shape>
++    </item>
++</ripple>
+diff --git a/app/src/main/res/drawable/edge_device_item_connected_bg.xml b/app/src/main/res/drawable/edge_device_item_connected_bg.xml
+new file mode 100644
+index 0000000..076529b
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_device_item_connected_bg.xml
+@@ -0,0 +1,13 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ripple xmlns:android="http://schemas.android.com/apk/res/android"
++    android:color="#553E8BFF">
++    <item>
++        <shape android:shape="rectangle">
++            <solid android:color="#333E8BFF" />
++            <corners android:radius="14dp" />
++            <stroke
++                android:width="1dp"
++                android:color="#883E8BFF" />
++        </shape>
++    </item>
++</ripple>
+diff --git a/app/src/main/res/drawable/edge_device_item_connected_light.xml b/app/src/main/res/drawable/edge_device_item_connected_light.xml
+new file mode 100644
+index 0000000..ca42a68
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_device_item_connected_light.xml
+@@ -0,0 +1,13 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ripple xmlns:android="http://schemas.android.com/apk/res/android"
++    android:color="#332563EB">
++    <item>
++        <shape android:shape="rectangle">
++            <solid android:color="#222563EB" />
++            <corners android:radius="16dp" />
++            <stroke
++                android:width="1dp"
++                android:color="#772563EB" />
++        </shape>
++    </item>
++</ripple>
+diff --git a/app/src/main/res/drawable/edge_device_item_light.xml b/app/src/main/res/drawable/edge_device_item_light.xml
+new file mode 100644
+index 0000000..61a0958
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_device_item_light.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<ripple xmlns:android="http://schemas.android.com/apk/res/android"
++    android:color="#26000000">
++    <item>
++        <shape android:shape="rectangle">
++            <solid android:color="#E4E8F1" />
++            <corners android:radius="16dp" />
++        </shape>
++    </item>
++</ripple>
+diff --git a/app/src/main/res/drawable/edge_panel_container_bg.xml b/app/src/main/res/drawable/edge_panel_container_bg.xml
+new file mode 100644
+index 0000000..1b7f7cc
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_panel_container_bg.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shape xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shape="rectangle">
++    <solid android:color="#D9161920" />
++    <corners android:radius="24dp" />
++    <stroke
++        android:width="1dp"
++        android:color="#26FFFFFF" />
++</shape>
+diff --git a/app/src/main/res/drawable/edge_panel_preview.xml b/app/src/main/res/drawable/edge_panel_preview.xml
+new file mode 100644
+index 0000000..8b3408e
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_panel_preview.xml
+@@ -0,0 +1,83 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="160dp"
++    android:height="320dp"
++    android:viewportWidth="160"
++    android:viewportHeight="320">
++
++    <!-- Translucent One UI Edge Panel Card -->
++    <path
++        android:fillColor="#E6161920"
++        android:strokeColor="#33FFFFFF"
++        android:strokeWidth="1.5"
++        android:pathData="M24,8 L136,8 A16,16 0 0,1 152,24 L152,296 A16,16 0 0,1 136,312 L24,312 A16,16 0 0,1 8,296 L8,24 A16,16 0 0,1 24,8 Z" />
++
++    <!-- Header bar & Connected Green Dot -->
++    <path
++        android:fillColor="#34D399"
++        android:pathData="M24,28 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0" />
++    <path
++        android:fillColor="#E2E8F0"
++        android:pathData="M34,25 L100,25 A3,3 0 0,1 100,31 L34,31 A3,3 0 0,1 34,25 Z" />
++    <path
++        android:fillColor="#2EFFFFFF"
++        android:pathData="M132,28 m-10,0 a10,10 0 1,0 20,0 a10,10 0 1,0 -20,0" />
++
++    <!-- Mode Tabs (Remote / Mouse / Devices) -->
++    <path
++        android:fillColor="#3E8BFF"
++        android:pathData="M20,46 L56,46 A6,6 0 0,1 62,52 L62,62 A6,6 0 0,1 56,68 L20,68 A6,6 0 0,1 14,62 L14,52 A6,6 0 0,1 20,46 Z" />
++    <path
++        android:fillColor="#22FFFFFF"
++        android:pathData="M70,46 L94,46 A6,6 0 0,1 100,52 L100,62 A6,6 0 0,1 94,68 L70,68 A6,6 0 0,1 64,62 L64,52 A6,6 0 0,1 70,46 Z" />
++    <path
++        android:fillColor="#22FFFFFF"
++        android:pathData="M108,46 L140,46 A6,6 0 0,1 146,52 L146,62 A6,6 0 0,1 140,68 L108,68 A6,6 0 0,1 102,62 L102,52 A6,6 0 0,1 108,46 Z" />
++
++    <!-- Media Row -->
++    <path
++        android:fillColor="#24FFFFFF"
++        android:pathData="M22,82 L50,82 A8,8 0 0,1 58,90 L58,104 A8,8 0 0,1 50,112 L22,112 A8,8 0 0,1 14,104 L14,90 A8,8 0 0,1 22,82 Z" />
++    <path
++        android:fillColor="#2EFFFFFF"
++        android:pathData="M66,82 L94,82 A8,8 0 0,1 102,90 L102,104 A8,8 0 0,1 94,112 L66,112 A8,8 0 0,1 58,104 L58,90 A8,8 0 0,1 66,82 Z" />
++    <path
++        android:fillColor="#24FFFFFF"
++        android:pathData="M110,82 L138,82 A8,8 0 0,1 146,90 L146,104 A8,8 0 0,1 138,112 L110,112 A8,8 0 0,1 102,104 L102,90 A8,8 0 0,1 110,82 Z" />
++
++    <!-- D-Pad Background Circle -->
++    <path
++        android:fillColor="#1EFFFFFF"
++        android:pathData="M80,174 m-52,0 a52,52 0 1,0 104,0 a52,52 0 1,0 -104,0" />
++    <!-- Center OK Accent Circle -->
++    <path
++        android:fillColor="#3E8BFF"
++        android:pathData="M80,174 m-20,0 a20,20 0 1,0 40,0 a20,20 0 1,0 -40,0" />
++    <!-- D-pad directional chevrons -->
++    <path android:fillColor="#FFFFFF" android:pathData="M80,132 L73,140 L87,140 Z" />
++    <path android:fillColor="#FFFFFF" android:pathData="M80,216 L73,208 L87,208 Z" />
++    <path android:fillColor="#FFFFFF" android:pathData="M38,174 L46,167 L46,181 Z" />
++    <path android:fillColor="#FFFFFF" android:pathData="M122,174 L114,167 L114,181 Z" />
++
++    <!-- Nav Row (Back / Home / Menu) -->
++    <path
++        android:fillColor="#24FFFFFF"
++        android:pathData="M22,238 L50,238 A8,8 0 0,1 58,246 L58,258 A8,8 0 0,1 50,266 L22,266 A8,8 0 0,1 14,258 L14,246 A8,8 0 0,1 22,238 Z" />
++    <path
++        android:fillColor="#24FFFFFF"
++        android:pathData="M66,238 L94,238 A8,8 0 0,1 102,246 L102,258 A8,8 0 0,1 94,266 L66,266 A8,8 0 0,1 58,258 L58,246 A8,8 0 0,1 66,238 Z" />
++    <path
++        android:fillColor="#24FFFFFF"
++        android:pathData="M110,238 L138,238 A8,8 0 0,1 146,246 L146,258 A8,8 0 0,1 138,266 L110,266 A8,8 0 0,1 102,258 L102,246 A8,8 0 0,1 110,238 Z" />
++
++    <!-- Volume / Power Row -->
++    <path
++        android:fillColor="#24FFFFFF"
++        android:pathData="M22,274 L68,274 A8,8 0 0,1 76,282 L76,294 A8,8 0 0,1 68,302 L22,302 A8,8 0 0,1 14,294 L14,282 A8,8 0 0,1 22,274 Z" />
++    <path
++        android:fillColor="#24FFFFFF"
++        android:pathData="M84,274 L110,274 A8,8 0 0,1 118,282 L118,294 A8,8 0 0,1 110,302 L84,302 A8,8 0 0,1 76,294 L76,282 A8,8 0 0,1 84,274 Z" />
++    <path
++        android:fillColor="#55FF5252"
++        android:pathData="M126,274 L138,274 A8,8 0 0,1 146,282 L146,294 A8,8 0 0,1 138,302 L126,302 A8,8 0 0,1 118,294 L118,282 A8,8 0 0,1 126,274 Z" />
++</vector>
+diff --git a/app/src/main/res/drawable/edge_status_dot_connected.xml b/app/src/main/res/drawable/edge_status_dot_connected.xml
+new file mode 100644
+index 0000000..9163965
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_status_dot_connected.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shape xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shape="oval">
++    <solid android:color="#34D399" />
++</shape>
+diff --git a/app/src/main/res/drawable/edge_status_dot_connecting.xml b/app/src/main/res/drawable/edge_status_dot_connecting.xml
+new file mode 100644
+index 0000000..8718b85
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_status_dot_connecting.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shape xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shape="oval">
++    <solid android:color="#FBBF24" />
++</shape>
+diff --git a/app/src/main/res/drawable/edge_status_dot_disconnected.xml b/app/src/main/res/drawable/edge_status_dot_disconnected.xml
+new file mode 100644
+index 0000000..353f2e7
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_status_dot_disconnected.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shape xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shape="oval">
++    <solid android:color="#8E96A4" />
++</shape>
+diff --git a/app/src/main/res/drawable/edge_tab_active_bg.xml b/app/src/main/res/drawable/edge_tab_active_bg.xml
+new file mode 100644
+index 0000000..8f73ce4
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_tab_active_bg.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shape xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shape="rectangle">
++    <solid android:color="#3E8BFF" />
++    <corners android:radius="11dp" />
++</shape>
+diff --git a/app/src/main/res/drawable/edge_tab_inactive_bg.xml b/app/src/main/res/drawable/edge_tab_inactive_bg.xml
+new file mode 100644
+index 0000000..db0a478
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_tab_inactive_bg.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shape xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shape="rectangle">
++    <solid android:color="#1AFFFFFF" />
++    <corners android:radius="11dp" />
++</shape>
+diff --git a/app/src/main/res/drawable/edge_tab_inactive_light.xml b/app/src/main/res/drawable/edge_tab_inactive_light.xml
+new file mode 100644
+index 0000000..7fa52d3
+--- /dev/null
++++ b/app/src/main/res/drawable/edge_tab_inactive_light.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shape xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shape="rectangle">
++    <solid android:color="#E4E8F1" />
++    <corners android:radius="12dp" />
++</shape>
+diff --git a/app/src/main/res/drawable/ic_edge_back.xml b/app/src/main/res/drawable/ic_edge_back.xml
+new file mode 100644
+index 0000000..1fa5e27
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_back.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="22dp"
++    android:height="22dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#F5F7FA"
++        android:pathData="M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_edge_bluetooth.xml b/app/src/main/res/drawable/ic_edge_bluetooth.xml
+new file mode 100644
+index 0000000..51c2da9
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_bluetooth.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="22dp"
++    android:height="22dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#F5F7FA"
++        android:pathData="M17.71,7.71L12,2h-1v7.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L11,14.41V22h1l5.71,-5.71L13.41,12L17.71,7.71zM13,5.83l1.88,1.88L13,9.59V5.83zM14.88,16.29L13,18.17v-3.76L14.88,16.29z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_edge_disconnect.xml b/app/src/main/res/drawable/ic_edge_disconnect.xml
+new file mode 100644
+index 0000000..2699543
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_disconnect.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="22dp"
++    android:height="22dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FF8A8A"
++        android:pathData="M17,7h-4v1.9h4c1.71,0 3.1,1.39 3.1,3.1 0,1.43 -0.98,2.63 -2.31,2.98l1.46,1.46C20.88,15.61 22,13.95 22,12c0,-2.76 -2.24,-5 -5,-5zm-1,4h-2.19l2,2H16v-2zM2,4.27l3.11,3.11C3.29,8.12 2,9.91 2,12c0,2.76 2.24,5 5,5h4v-1.9H7c-1.71,0 -3.1,-1.39 -3.1,-3.1 0,-1.59 1.21,-2.9 2.76,-3.07L8.73,11H8v2h2.73L13,15.27V17h1.73l4.01,4L20,19.74 3.27,3 2,4.27z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_edge_down.xml b/app/src/main/res/drawable/ic_edge_down.xml
+new file mode 100644
+index 0000000..5a0ad3c
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_down.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="28dp"
++    android:height="28dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FFFFFF"
++        android:pathData="M5.5,8.5L12,15l6.5,-6.5 -1.8,-1.8L12,11.4L7.3,6.7z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_edge_home.xml b/app/src/main/res/drawable/ic_edge_home.xml
+new file mode 100644
+index 0000000..c70195a
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_home.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="22dp"
++    android:height="22dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#F5F7FA"
++        android:pathData="M10,20v-6h4v6h5v-8h3L12,3 2,12h3v8z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_edge_left.xml b/app/src/main/res/drawable/ic_edge_left.xml
+new file mode 100644
+index 0000000..302595e
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_left.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="28dp"
++    android:height="28dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FFFFFF"
++        android:pathData="M15.5,18.5L9,12l6.5,-6.5 1.8,1.8L12.6,12l4.7,4.7z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_edge_menu.xml b/app/src/main/res/drawable/ic_edge_menu.xml
+new file mode 100644
+index 0000000..93295ea
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_menu.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="22dp"
++    android:height="22dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#F5F7FA"
++        android:pathData="M3,18h18v-2H3v2zm0,-5h18v-2H3v2zm0,-7v2h18V6H3z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_edge_more.xml b/app/src/main/res/drawable/ic_edge_more.xml
+new file mode 100644
+index 0000000..4f48144
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_more.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="28dp"
++    android:height="28dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FFFFFF"
++        android:pathData="M4,8h4V4H4v4zM10,20h4v-4h-4v4zM4,20h4v-4H4v4zM4,14h4v-4H4v4zM10,14h4v-4h-4v4zM16,4v4h4V4h-4zM10,8h4V4h-4v4zM16,14h4v-4h-4v4zM16,20h4v-4h-4v4z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_edge_mute.xml b/app/src/main/res/drawable/ic_edge_mute.xml
+new file mode 100644
+index 0000000..0d0207a
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_mute.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="22dp"
++    android:height="22dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#F5F7FA"
++        android:pathData="M16.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v2.21l2.45,2.45c0.03,-0.2 0.05,-0.41 0.05,-0.63zM19,12c0,0.94 -0.2,1.82 -0.54,2.64l1.51,1.51C20.63,14.91 21,13.5 21,12c0,-4.28 -2.99,-7.86 -7,-8.77v2.06c2.89,0.86 5,3.54 5,6.71zM4.27,3L3,4.27 7.73,9H3v6h4l5,5v-6.73l4.25,4.25c-0.67,0.52 -1.42,0.93 -2.25,1.18v2.06c1.38,-0.31 2.63,-0.95 3.69,-1.81L19.73,21 21,19.73l-9,-9L4.27,3zM12,4L9.91,6.09 12,8.18V4z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_edge_next.xml b/app/src/main/res/drawable/ic_edge_next.xml
+new file mode 100644
+index 0000000..e251925
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_next.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="22dp"
++    android:height="22dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#F5F7FA"
++        android:pathData="M6,18l8.5,-6L6,6v12zM16,6v12h2V6h-2z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_edge_open_app.xml b/app/src/main/res/drawable/ic_edge_open_app.xml
+new file mode 100644
+index 0000000..eb881c6
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_open_app.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="22dp"
++    android:height="22dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#F5F7FA"
++        android:pathData="M21,11V3h-8l3.29,3.29 -10,10L3,13v8h8l-3.29,-3.29 10,-10z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_edge_play_pause.xml b/app/src/main/res/drawable/ic_edge_play_pause.xml
+new file mode 100644
+index 0000000..f19a3c8
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_play_pause.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="22dp"
++    android:height="22dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#F5F7FA"
++        android:pathData="M4,6.5v11l8,-5.5L4,6.5zM14,6h2.5v12H14V6zM18.5,6H21v12h-2.5V6z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_edge_power.xml b/app/src/main/res/drawable/ic_edge_power.xml
+new file mode 100644
+index 0000000..ccf1014
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_power.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="22dp"
++    android:height="22dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FF8A8A"
++        android:pathData="M13,3h-2v10h2L13,3zM17.83,5.17l-1.42,1.42C17.99,7.86 19,9.81 19,12c0,3.87 -3.13,7 -7,7s-7,-3.13 -7,-7c0,-2.19 1.01,-4.14 2.58,-5.42L6.17,5.17C4.23,6.82 3,9.26 3,12c0,4.97 4.03,9 9,9s9,-4.03 9,-9c0,-2.74 -1.23,-5.18 -3.17,-6.83z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_edge_prev.xml b/app/src/main/res/drawable/ic_edge_prev.xml
+new file mode 100644
+index 0000000..42a275c
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_prev.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="22dp"
++    android:height="22dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#F5F7FA"
++        android:pathData="M6,6h2v12H6zM9.5,12l8.5,6V6z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_edge_refresh.xml b/app/src/main/res/drawable/ic_edge_refresh.xml
+new file mode 100644
+index 0000000..ca04efe
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_refresh.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="22dp"
++    android:height="22dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#F5F7FA"
++        android:pathData="M17.65,6.35A7.958,7.958 0,0 0,12 4c-4.42,0 -7.99,3.58 -7.99,8s3.57,8 7.99,8c3.73,0 6.84,-2.55 7.73,-6h-2.08A5.99,5.99 0,0 1,12 18c-3.31,0 -6,-2.69 -6,-6s2.69,-6 6,-6c1.66,0 3.14,0.69 4.22,1.78L13,11h7V4l-2.35,2.35z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_edge_right.xml b/app/src/main/res/drawable/ic_edge_right.xml
+new file mode 100644
+index 0000000..f683870
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_right.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="28dp"
++    android:height="28dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FFFFFF"
++        android:pathData="M8.5,18.5L15,12 8.5,5.5 6.7,7.3 11.4,12 6.7,16.7z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_edge_up.xml b/app/src/main/res/drawable/ic_edge_up.xml
+new file mode 100644
+index 0000000..bf13f59
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_up.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="28dp"
++    android:height="28dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FFFFFF"
++        android:pathData="M5.5,15.5L12,9l6.5,6.5 -1.8,1.8L12,12.6l-4.7,4.7z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_edge_vol_down.xml b/app/src/main/res/drawable/ic_edge_vol_down.xml
+new file mode 100644
+index 0000000..57de44b
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_vol_down.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="22dp"
++    android:height="22dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#F5F7FA"
++        android:pathData="M18.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v8.05c1.48,-0.73 2.5,-2.25 2.5,-4.02zM5,9v6h4l5,5V4L9,9H5z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_edge_vol_up.xml b/app/src/main/res/drawable/ic_edge_vol_up.xml
+new file mode 100644
+index 0000000..af41706
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_edge_vol_up.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="22dp"
++    android:height="22dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#F5F7FA"
++        android:pathData="M3,9v6h4l5,5V4L7,9H3zM16.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v8.05c1.48,-0.73 2.5,-2.25 2.5,-4.02zM14,3.23v2.06c2.89,0.86 5,3.54 5,6.71s-2.11,5.85 -5,6.71v2.06c4.01,-0.91 7,-4.49 7,-8.77s-2.99,-7.86 -7,-8.77z" />
++</vector>
+diff --git a/app/src/main/res/layout/edge_panel_bt_remote.xml b/app/src/main/res/layout/edge_panel_bt_remote.xml
+new file mode 100644
+index 0000000..9e52291
+--- /dev/null
++++ b/app/src/main/res/layout/edge_panel_bt_remote.xml
+@@ -0,0 +1,1027 @@
++<?xml version="1.0" encoding="utf-8"?>
++<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    android:id="@+id/edge_panel_root"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent"
++    android:background="@drawable/edge_bg_dark"
++    android:orientation="vertical"
++    android:paddingHorizontal="10dp"
++    android:paddingVertical="14dp">
++
++    <!-- Header: Status Dot + Device Name + Disconnect + Open App -->
++    <LinearLayout
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:gravity="center_vertical"
++        android:orientation="horizontal"
++        android:paddingBottom="10dp">
++
++        <ImageView
++            android:id="@+id/edge_status_dot"
++            android:layout_width="10dp"
++            android:layout_height="10dp"
++            android:layout_marginEnd="7dp"
++            android:contentDescription="@string/connection"
++            android:src="@drawable/edge_status_dot_disconnected" />
++
++        <LinearLayout
++            android:layout_width="0dp"
++            android:layout_height="wrap_content"
++            android:layout_weight="1"
++            android:orientation="vertical">
++
++            <TextView
++                android:id="@+id/edge_header_title"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:ellipsize="end"
++                android:singleLine="true"
++                android:text="@string/edge_panel_name"
++                android:textColor="#FFFFFFFF"
++                android:textSize="14sp"
++                android:textStyle="bold" />
++
++            <TextView
++                android:id="@+id/edge_header_status"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:ellipsize="end"
++                android:singleLine="true"
++                android:text="@string/connected_off"
++                android:textColor="#B4BCC8"
++                android:textSize="11sp" />
++        </LinearLayout>
++
++        <ImageButton
++            android:id="@+id/edge_btn_disconnect"
++            android:layout_width="36dp"
++            android:layout_height="36dp"
++            android:layout_marginStart="4dp"
++            android:background="@drawable/edge_btn_danger_bg"
++            android:contentDescription="@string/disconnect"
++            android:padding="6dp"
++            android:scaleType="fitCenter"
++            android:src="@drawable/ic_edge_disconnect"
++            android:visibility="gone" />
++
++        <ImageButton
++            android:id="@+id/edge_btn_open_app"
++            android:layout_width="36dp"
++            android:layout_height="36dp"
++            android:layout_marginStart="5dp"
++            android:background="@drawable/edge_btn_circle_bg"
++            android:contentDescription="@string/open"
++            android:padding="6dp"
++            android:scaleType="fitCenter"
++            android:src="@drawable/ic_edge_open_app" />
++    </LinearLayout>
++
++    <!-- Mode Switcher Tabs -->
++    <LinearLayout
++        android:layout_width="match_parent"
++        android:layout_height="38dp"
++        android:layout_marginBottom="10dp"
++        android:orientation="horizontal">
++
++        <TextView
++            android:id="@+id/edge_tab_remote"
++            android:layout_width="0dp"
++            android:layout_height="match_parent"
++            android:layout_marginEnd="3dp"
++            android:layout_weight="1"
++            android:background="@drawable/edge_tab_active_bg"
++            android:ellipsize="end"
++            android:gravity="center"
++            android:singleLine="true"
++            android:text="@string/edge_tab_remote"
++            android:textColor="#FFFFFFFF"
++            android:textSize="12sp"
++            android:textStyle="bold" />
++
++        <TextView
++            android:id="@+id/edge_tab_mouse"
++            android:layout_width="0dp"
++            android:layout_height="match_parent"
++            android:layout_marginHorizontal="2dp"
++            android:layout_weight="1"
++            android:background="@drawable/edge_tab_inactive_bg"
++            android:ellipsize="end"
++            android:gravity="center"
++            android:singleLine="true"
++            android:text="@string/edge_tab_mouse"
++            android:textColor="#D0D7E2"
++            android:textSize="12sp"
++            android:textStyle="bold" />
++
++        <TextView
++            android:id="@+id/edge_tab_devices"
++            android:layout_width="0dp"
++            android:layout_height="match_parent"
++            android:layout_marginStart="3dp"
++            android:layout_weight="1"
++            android:background="@drawable/edge_tab_inactive_bg"
++            android:ellipsize="end"
++            android:gravity="center"
++            android:singleLine="true"
++            android:text="@string/devices"
++            android:textColor="#D0D7E2"
++            android:textSize="12sp"
++            android:textStyle="bold" />
++    </LinearLayout>
++
++    <!-- ==================== SECTION 1: REMOTE (Fills 100% height) ==================== -->
++    <LinearLayout
++        android:id="@+id/edge_section_remote"
++        android:layout_width="match_parent"
++        android:layout_height="0dp"
++        android:layout_weight="1"
++        android:orientation="vertical">
++
++        <!-- Quick Connect Call-To-Action when disconnected -->
++        <TextView
++            android:id="@+id/edge_remote_connect_cta"
++            android:layout_width="match_parent"
++            android:layout_height="40dp"
++            android:layout_marginBottom="8dp"
++            android:background="@drawable/edge_btn_primary_bg"
++            android:ellipsize="end"
++            android:gravity="center"
++            android:singleLine="true"
++            android:text="@string/edge_quick_connect"
++            android:textColor="#FFFFFFFF"
++            android:textSize="13sp"
++            android:textStyle="bold"
++            android:visibility="gone" />
++
++        <!-- Media Controls Row -->
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="0dp"
++            android:layout_marginBottom="7dp"
++            android:layout_weight="0.88"
++            android:orientation="horizontal">
++
++            <ImageButton
++                android:id="@+id/edge_btn_prev"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginEnd="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:contentDescription="@string/previous_track"
++                android:padding="7dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_prev" />
++
++            <ImageButton
++                android:id="@+id/edge_btn_play_pause"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginHorizontal="3dp"
++                android:layout_weight="1.15"
++                android:background="@drawable/edge_btn_bg"
++                android:contentDescription="@string/play_pause"
++                android:padding="7dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_play_pause" />
++
++            <ImageButton
++                android:id="@+id/edge_btn_next"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginStart="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:contentDescription="@string/next_track"
++                android:padding="7dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_next" />
++        </LinearLayout>
++
++        <!-- D-Pad Row 1: Esc | Up | Power -->
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="0dp"
++            android:layout_marginBottom="7dp"
++            android:layout_weight="1.1"
++            android:orientation="horizontal">
++
++            <TextView
++                android:id="@+id/edge_btn_esc"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginEnd="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:gravity="center"
++                android:text="ESC"
++                android:textColor="#FFFFFFFF"
++                android:textSize="13sp"
++                android:textStyle="bold" />
++
++            <ImageButton
++                android:id="@+id/edge_btn_up"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginHorizontal="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:contentDescription="@string/up"
++                android:padding="6dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_up" />
++
++            <ImageButton
++                android:id="@+id/edge_btn_power"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginStart="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_danger_bg"
++                android:contentDescription="@string/power"
++                android:padding="8dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_power" />
++        </LinearLayout>
++
++        <!-- D-Pad Row 2: Left | OK | Right -->
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="0dp"
++            android:layout_marginBottom="7dp"
++            android:layout_weight="1.2"
++            android:gravity="center"
++            android:orientation="horizontal">
++
++            <ImageButton
++                android:id="@+id/edge_btn_left"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginEnd="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:contentDescription="@string/left"
++                android:padding="6dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_left" />
++
++            <TextView
++                android:id="@+id/edge_btn_ok"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginHorizontal="3dp"
++                android:layout_weight="1.1"
++                android:background="@drawable/edge_btn_primary_bg"
++                android:contentDescription="@string/pick"
++                android:gravity="center"
++                android:text="OK"
++                android:textColor="#FFFFFFFF"
++                android:textSize="17sp"
++                android:textStyle="bold" />
++
++            <ImageButton
++                android:id="@+id/edge_btn_right"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginStart="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:contentDescription="@string/right"
++                android:padding="6dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_right" />
++        </LinearLayout>
++
++        <!-- D-Pad Row 3: Back | Down | Home -->
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="0dp"
++            android:layout_marginBottom="7dp"
++            android:layout_weight="1.1"
++            android:orientation="horizontal">
++
++            <ImageButton
++                android:id="@+id/edge_btn_back"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginEnd="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:contentDescription="@string/back"
++                android:padding="8dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_back" />
++
++            <ImageButton
++                android:id="@+id/edge_btn_down"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginHorizontal="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:contentDescription="@string/down"
++                android:padding="6dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_down" />
++
++            <ImageButton
++                android:id="@+id/edge_btn_home"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginStart="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:contentDescription="@string/home"
++                android:padding="8dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_home" />
++        </LinearLayout>
++
++        <!-- Volume & Menu Row -->
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="0dp"
++            android:layout_marginBottom="7dp"
++            android:layout_weight="0.92"
++            android:orientation="horizontal">
++
++            <ImageButton
++                android:id="@+id/edge_btn_vol_down"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginEnd="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:contentDescription="@string/volume_down"
++                android:padding="5dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_vol_down" />
++
++            <ImageButton
++                android:id="@+id/edge_btn_mute"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginHorizontal="2dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:contentDescription="@string/mute"
++                android:padding="5dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_mute" />
++
++            <ImageButton
++                android:id="@+id/edge_btn_vol_up"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginHorizontal="2dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:contentDescription="@string/volume_up"
++                android:padding="5dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_vol_up" />
++
++            <ImageButton
++                android:id="@+id/edge_btn_menu"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginStart="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:contentDescription="@string/menu"
++                android:padding="6dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_menu" />
++        </LinearLayout>
++
++        <!-- Quick PC / Keyboard Row -->
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="0dp"
++            android:layout_marginBottom="7dp"
++            android:layout_weight="0.82"
++            android:orientation="horizontal">
++
++            <TextView
++                android:id="@+id/edge_btn_key_tab"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginEnd="2dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:gravity="center"
++                android:text="TAB"
++                android:textColor="#FFFFFFFF"
++                android:textSize="11sp"
++                android:textStyle="bold" />
++
++            <TextView
++                android:id="@+id/edge_btn_key_space"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginHorizontal="2dp"
++                android:layout_weight="1.35"
++                android:background="@drawable/edge_btn_bg"
++                android:gravity="center"
++                android:text="SPACE"
++                android:textColor="#FFFFFFFF"
++                android:textSize="11sp"
++                android:textStyle="bold" />
++
++            <TextView
++                android:id="@+id/edge_btn_key_backspace"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginHorizontal="2dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:gravity="center"
++                android:text="⌫"
++                android:textColor="#FFFFFFFF"
++                android:textSize="17sp"
++                android:textStyle="bold" />
++
++            <TextView
++                android:id="@+id/edge_btn_key_enter"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginStart="2dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:gravity="center"
++                android:text="↵"
++                android:textColor="#FFFFFFFF"
++                android:textSize="18sp"
++                android:textStyle="bold" />
++        </LinearLayout>
++
++        <!-- More Buttons Floating Popup Trigger -->
++        <LinearLayout
++            android:id="@+id/edge_btn_more_buttons"
++            android:layout_width="match_parent"
++            android:layout_height="44dp"
++            android:background="@drawable/edge_btn_bg"
++            android:gravity="center"
++            android:orientation="horizontal"
++            android:paddingHorizontal="10dp">
++
++            <ImageView
++                android:id="@+id/edge_btn_more_icon"
++                android:layout_width="20dp"
++                android:layout_height="20dp"
++                android:layout_marginEnd="7dp"
++                android:contentDescription="@null"
++                android:src="@drawable/ic_edge_more" />
++
++            <TextView
++                android:id="@+id/edge_btn_more_text"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:ellipsize="end"
++                android:singleLine="true"
++                android:text="@string/more_buttons"
++                android:textColor="#FFFFFFFF"
++                android:textSize="13sp"
++                android:textStyle="bold" />
++        </LinearLayout>
++    </LinearLayout>
++
++    <!-- ==================== SECTION 2: MOUSE (Fills 100% height) ==================== -->
++    <LinearLayout
++        android:id="@+id/edge_section_mouse"
++        android:layout_width="match_parent"
++        android:layout_height="0dp"
++        android:layout_weight="1"
++        android:orientation="vertical"
++        android:visibility="gone">
++
++        <!-- Step speed toggle -->
++        <TextView
++            android:id="@+id/edge_mouse_step_toggle"
++            android:layout_width="match_parent"
++            android:layout_height="40dp"
++            android:layout_marginBottom="8dp"
++            android:background="@drawable/edge_btn_bg"
++            android:gravity="center"
++            android:text="@string/edge_mouse_step_medium"
++            android:textColor="#FFFFFFFF"
++            android:textSize="12sp"
++            android:textStyle="bold" />
++
++        <!-- Mouse Pad Row 1: Scroll Up | Move Up | Page Up -->
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="0dp"
++            android:layout_marginBottom="7dp"
++            android:layout_weight="1.15"
++            android:orientation="horizontal">
++
++            <TextView
++                android:id="@+id/edge_mouse_scroll_up"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginEnd="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:gravity="center"
++                android:text="⇞"
++                android:textColor="#FFFFFFFF"
++                android:textSize="22sp"
++                android:textStyle="bold" />
++
++            <ImageButton
++                android:id="@+id/edge_mouse_up"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginHorizontal="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:contentDescription="@string/up"
++                android:padding="6dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_up" />
++
++            <TextView
++                android:id="@+id/edge_mouse_page_up"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginStart="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:gravity="center"
++                android:text="PgUp"
++                android:textColor="#FFFFFFFF"
++                android:textSize="12sp"
++                android:textStyle="bold" />
++        </LinearLayout>
++
++        <!-- Mouse Pad Row 2: Move Left | Left Click | Move Right -->
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="0dp"
++            android:layout_marginBottom="7dp"
++            android:layout_weight="1.25"
++            android:gravity="center"
++            android:orientation="horizontal">
++
++            <ImageButton
++                android:id="@+id/edge_mouse_left"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginEnd="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:contentDescription="@string/left"
++                android:padding="6dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_left" />
++
++            <TextView
++                android:id="@+id/edge_mouse_center_click"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginHorizontal="3dp"
++                android:layout_weight="1.1"
++                android:background="@drawable/edge_btn_primary_bg"
++                android:gravity="center"
++                android:text="L"
++                android:textColor="#FFFFFFFF"
++                android:textSize="18sp"
++                android:textStyle="bold" />
++
++            <ImageButton
++                android:id="@+id/edge_mouse_right"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginStart="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:contentDescription="@string/right"
++                android:padding="6dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_right" />
++        </LinearLayout>
++
++        <!-- Mouse Pad Row 3: Scroll Down | Move Down | Page Down -->
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="0dp"
++            android:layout_marginBottom="8dp"
++            android:layout_weight="1.15"
++            android:orientation="horizontal">
++
++            <TextView
++                android:id="@+id/edge_mouse_scroll_down"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginEnd="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:gravity="center"
++                android:text="⇟"
++                android:textColor="#FFFFFFFF"
++                android:textSize="22sp"
++                android:textStyle="bold" />
++
++            <ImageButton
++                android:id="@+id/edge_mouse_down"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginHorizontal="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:contentDescription="@string/down"
++                android:padding="6dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_down" />
++
++            <TextView
++                android:id="@+id/edge_mouse_page_down"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginStart="3dp"
++                android:layout_weight="1"
++                android:background="@drawable/edge_btn_bg"
++                android:gravity="center"
++                android:text="PgDn"
++                android:textColor="#FFFFFFFF"
++                android:textSize="12sp"
++                android:textStyle="bold" />
++        </LinearLayout>
++
++        <!-- Mouse Click Buttons Row -->
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="0dp"
++            android:layout_marginBottom="10dp"
++            android:layout_weight="1.0"
++            android:orientation="horizontal">
++
++            <TextView
++                android:id="@+id/edge_mouse_left_click"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginEnd="3dp"
++                android:layout_weight="1.2"
++                android:background="@drawable/edge_btn_bg"
++                android:gravity="center"
++                android:text="LMB"
++                android:textColor="#FFFFFFFF"
++                android:textSize="13sp"
++                android:textStyle="bold" />
++
++            <TextView
++                android:id="@+id/edge_mouse_middle_click"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginHorizontal="2dp"
++                android:layout_weight="0.85"
++                android:background="@drawable/edge_btn_bg"
++                android:gravity="center"
++                android:text="MID"
++                android:textColor="#FFFFFFFF"
++                android:textSize="12sp"
++                android:textStyle="bold" />
++
++            <TextView
++                android:id="@+id/edge_mouse_right_click"
++                android:layout_width="0dp"
++                android:layout_height="match_parent"
++                android:layout_marginStart="3dp"
++                android:layout_weight="1.2"
++                android:background="@drawable/edge_btn_bg"
++                android:gravity="center"
++                android:text="RMB"
++                android:textColor="#FFFFFFFF"
++                android:textSize="13sp"
++                android:textStyle="bold" />
++        </LinearLayout>
++
++        <!-- Open Floating Trackpad Button -->
++        <TextView
++            android:id="@+id/edge_mouse_open_trackpad"
++            android:layout_width="match_parent"
++            android:layout_height="46dp"
++            android:background="@drawable/edge_btn_primary_bg"
++            android:ellipsize="end"
++            android:gravity="center"
++            android:singleLine="true"
++            android:text="@string/edge_open_full_trackpad"
++            android:textColor="#FFFFFFFF"
++            android:textSize="13sp"
++            android:textStyle="bold" />
++    </LinearLayout>
++
++    <!-- ==================== SECTION 3: DEVICES (Fills 100% height) ==================== -->
++    <LinearLayout
++        android:id="@+id/edge_section_devices"
++        android:layout_width="match_parent"
++        android:layout_height="0dp"
++        android:layout_weight="1"
++        android:orientation="vertical"
++        android:visibility="gone">
++
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginBottom="8dp"
++            android:gravity="center_vertical"
++            android:orientation="horizontal">
++
++            <TextView
++                android:id="@+id/edge_devices_section_title"
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:ellipsize="end"
++                android:singleLine="true"
++                android:text="@string/paired_devices"
++                android:textColor="#D0D7E2"
++                android:textSize="13sp"
++                android:textStyle="bold" />
++
++            <ImageButton
++                android:id="@+id/edge_devices_refresh"
++                android:layout_width="34dp"
++                android:layout_height="34dp"
++                android:background="@drawable/edge_btn_circle_bg"
++                android:contentDescription="@string/refresh"
++                android:padding="6dp"
++                android:scaleType="fitCenter"
++                android:src="@drawable/ic_edge_refresh" />
++        </LinearLayout>
++
++        <TextView
++            android:id="@+id/edge_devices_empty_msg"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginBottom="8dp"
++            android:background="@drawable/edge_device_item_bg"
++            android:gravity="center"
++            android:padding="14dp"
++            android:text="@string/no_device_registered"
++            android:textColor="#B4BCC8"
++            android:textSize="12sp"
++            android:visibility="gone" />
++
++        <!-- Up to 6 Paired Device Slots -->
++        <LinearLayout
++            android:id="@+id/edge_device_slot_0"
++            android:layout_width="match_parent"
++            android:layout_height="48dp"
++            android:layout_marginBottom="6dp"
++            android:background="@drawable/edge_device_item_bg"
++            android:gravity="center_vertical"
++            android:orientation="horizontal"
++            android:paddingHorizontal="10dp"
++            android:visibility="gone">
++
++            <ImageView
++                android:id="@+id/edge_device_icon_0"
++                android:layout_width="20dp"
++                android:layout_height="20dp"
++                android:layout_marginEnd="7dp"
++                android:contentDescription="@null"
++                android:src="@drawable/ic_edge_bluetooth" />
++
++            <TextView
++                android:id="@+id/edge_device_name_0"
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:ellipsize="end"
++                android:singleLine="true"
++                android:textColor="#FFFFFFFF"
++                android:textSize="13sp"
++                android:textStyle="bold" />
++
++            <TextView
++                android:id="@+id/edge_device_badge_0"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginStart="5dp"
++                android:textColor="#60A5FA"
++                android:textSize="11sp"
++                android:textStyle="bold" />
++        </LinearLayout>
++
++        <LinearLayout
++            android:id="@+id/edge_device_slot_1"
++            android:layout_width="match_parent"
++            android:layout_height="48dp"
++            android:layout_marginBottom="6dp"
++            android:background="@drawable/edge_device_item_bg"
++            android:gravity="center_vertical"
++            android:orientation="horizontal"
++            android:paddingHorizontal="10dp"
++            android:visibility="gone">
++
++            <ImageView
++                android:id="@+id/edge_device_icon_1"
++                android:layout_width="20dp"
++                android:layout_height="20dp"
++                android:layout_marginEnd="7dp"
++                android:contentDescription="@null"
++                android:src="@drawable/ic_edge_bluetooth" />
++
++            <TextView
++                android:id="@+id/edge_device_name_1"
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:ellipsize="end"
++                android:singleLine="true"
++                android:textColor="#FFFFFFFF"
++                android:textSize="13sp"
++                android:textStyle="bold" />
++
++            <TextView
++                android:id="@+id/edge_device_badge_1"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginStart="5dp"
++                android:textColor="#60A5FA"
++                android:textSize="11sp"
++                android:textStyle="bold" />
++        </LinearLayout>
++
++        <LinearLayout
++            android:id="@+id/edge_device_slot_2"
++            android:layout_width="match_parent"
++            android:layout_height="48dp"
++            android:layout_marginBottom="6dp"
++            android:background="@drawable/edge_device_item_bg"
++            android:gravity="center_vertical"
++            android:orientation="horizontal"
++            android:paddingHorizontal="10dp"
++            android:visibility="gone">
++
++            <ImageView
++                android:id="@+id/edge_device_icon_2"
++                android:layout_width="20dp"
++                android:layout_height="20dp"
++                android:layout_marginEnd="7dp"
++                android:contentDescription="@null"
++                android:src="@drawable/ic_edge_bluetooth" />
++
++            <TextView
++                android:id="@+id/edge_device_name_2"
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:ellipsize="end"
++                android:singleLine="true"
++                android:textColor="#FFFFFFFF"
++                android:textSize="13sp"
++                android:textStyle="bold" />
++
++            <TextView
++                android:id="@+id/edge_device_badge_2"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginStart="5dp"
++                android:textColor="#60A5FA"
++                android:textSize="11sp"
++                android:textStyle="bold" />
++        </LinearLayout>
++
++        <LinearLayout
++            android:id="@+id/edge_device_slot_3"
++            android:layout_width="match_parent"
++            android:layout_height="48dp"
++            android:layout_marginBottom="6dp"
++            android:background="@drawable/edge_device_item_bg"
++            android:gravity="center_vertical"
++            android:orientation="horizontal"
++            android:paddingHorizontal="10dp"
++            android:visibility="gone">
++
++            <ImageView
++                android:id="@+id/edge_device_icon_3"
++                android:layout_width="20dp"
++                android:layout_height="20dp"
++                android:layout_marginEnd="7dp"
++                android:contentDescription="@null"
++                android:src="@drawable/ic_edge_bluetooth" />
++
++            <TextView
++                android:id="@+id/edge_device_name_3"
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:ellipsize="end"
++                android:singleLine="true"
++                android:textColor="#FFFFFFFF"
++                android:textSize="13sp"
++                android:textStyle="bold" />
++
++            <TextView
++                android:id="@+id/edge_device_badge_3"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginStart="5dp"
++                android:textColor="#60A5FA"
++                android:textSize="11sp"
++                android:textStyle="bold" />
++        </LinearLayout>
++
++        <LinearLayout
++            android:id="@+id/edge_device_slot_4"
++            android:layout_width="match_parent"
++            android:layout_height="48dp"
++            android:layout_marginBottom="6dp"
++            android:background="@drawable/edge_device_item_bg"
++            android:gravity="center_vertical"
++            android:orientation="horizontal"
++            android:paddingHorizontal="10dp"
++            android:visibility="gone">
++
++            <ImageView
++                android:id="@+id/edge_device_icon_4"
++                android:layout_width="20dp"
++                android:layout_height="20dp"
++                android:layout_marginEnd="7dp"
++                android:contentDescription="@null"
++                android:src="@drawable/ic_edge_bluetooth" />
++
++            <TextView
++                android:id="@+id/edge_device_name_4"
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:ellipsize="end"
++                android:singleLine="true"
++                android:textColor="#FFFFFFFF"
++                android:textSize="13sp"
++                android:textStyle="bold" />
++
++            <TextView
++                android:id="@+id/edge_device_badge_4"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginStart="5dp"
++                android:textColor="#60A5FA"
++                android:textSize="11sp"
++                android:textStyle="bold" />
++        </LinearLayout>
++
++        <LinearLayout
++            android:id="@+id/edge_device_slot_5"
++            android:layout_width="match_parent"
++            android:layout_height="48dp"
++            android:layout_marginBottom="6dp"
++            android:background="@drawable/edge_device_item_bg"
++            android:gravity="center_vertical"
++            android:orientation="horizontal"
++            android:paddingHorizontal="10dp"
++            android:visibility="gone">
++
++            <ImageView
++                android:id="@+id/edge_device_icon_5"
++                android:layout_width="20dp"
++                android:layout_height="20dp"
++                android:layout_marginEnd="7dp"
++                android:contentDescription="@null"
++                android:src="@drawable/ic_edge_bluetooth" />
++
++            <TextView
++                android:id="@+id/edge_device_name_5"
++                android:layout_width="0dp"
++                android:layout_height="wrap_content"
++                android:layout_weight="1"
++                android:ellipsize="end"
++                android:singleLine="true"
++                android:textColor="#FFFFFFFF"
++                android:textSize="13sp"
++                android:textStyle="bold" />
++
++            <TextView
++                android:id="@+id/edge_device_badge_5"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_marginStart="5dp"
++                android:textColor="#60A5FA"
++                android:textSize="11sp"
++                android:textStyle="bold" />
++        </LinearLayout>
++
++        <!-- Push Pair button neatly to bottom of panel -->
++        <TextView
++            android:layout_width="match_parent"
++            android:layout_height="0dp"
++            android:layout_weight="1" />
++
++        <TextView
++            android:id="@+id/edge_devices_open_app"
++            android:layout_width="match_parent"
++            android:layout_height="46dp"
++            android:background="@drawable/edge_btn_primary_bg"
++            android:ellipsize="end"
++            android:gravity="center"
++            android:singleLine="true"
++            android:text="@string/pairing_a_device"
++            android:textColor="#FFFFFFFF"
++            android:textSize="13sp"
++            android:textStyle="bold" />
++    </LinearLayout>
++</LinearLayout>
+diff --git a/app/src/main/res/values-ar-rSA/strings.xml b/app/src/main/res/values-ar-rSA/strings.xml
+index 73c859d..536510a 100644
+--- a/app/src/main/res/values-ar-rSA/strings.xml
++++ b/app/src/main/res/values-ar-rSA/strings.xml
+@@ -48,4 +48,23 @@
+     <string name="pairing_from_a_remote_device_step_2_content_3">يجب أن يظهر طلب تأكيد الاقتران على كلا الجهازين. يجب عليك قبول هذا الطلب على كلا الجهازين لإتمام عملية اقتران البلوتوث</string>
+     <string name="pairing_from_a_remote_device_step_2_content_4">إذا لم يظهر أي طلب تأكيد، فأعد تشغيل البلوتوث على الجهاز البعيد وكرر الخطوات السابقة.</string>
+     <string name="pairing_from_a_remote_device_step_3_title">3. افصل الأجهزة</string>
++
++    <!-- Samsung Edge Panel -->
++    <string name="edge_panel_name">ريموت بلوتوث</string>
++    <string name="edge_panel_description">تحكم بالكمبيوتر أو التلفاز أو التابلت عبر البلوتوث مباشرة من لوحة Edge Panel الأصلية في سامسونج.</string>
++    <string name="edge_tab_remote">ريموت</string>
++    <string name="edge_tab_mouse">ماوس</string>
++    <string name="edge_quick_connect">اتصال بجهاز</string>
++    <string name="edge_open_full_trackpad">فتح لوحة اللمس الكاملة</string>
++    <string name="edge_status_connecting">جارٍ الاتصال…</string>
++    <string name="edge_status_connected_badge">متصل</string>
++    <string name="edge_status_tap_badge">اتصال</string>
++    <string name="edge_mouse_step_small">الخطوة: صغيرة (12 px)</string>
++    <string name="edge_mouse_step_medium">الخطوة: متوسطة (32 px)</string>
++    <string name="edge_mouse_step_large">الخطوة: كبيرة (72 px)</string>
++    <string name="edge_settings_title">لوحة Samsung Edge Panel</string>
++    <string name="edge_settings_open">فتح إعدادات Edge Panel</string>
++    <string name="edge_settings_status_enabled">مفعّلة ضمن لوحات Edge Panel الأصلية</string>
++    <string name="edge_settings_status_disabled">مثبّتة — فعّلها من الضبط ← الشاشة ← لوحات Edge ← اللوحات</string>
++    <string name="edge_settings_status_unsupported">متوفرة لأجهزة Samsung Galaxy الداعمة لـ Edge Panel</string>
+ </resources>
+diff --git a/app/src/main/res/values-ar/strings.xml b/app/src/main/res/values-ar/strings.xml
+new file mode 100644
+index 0000000..e254513
+--- /dev/null
++++ b/app/src/main/res/values-ar/strings.xml
+@@ -0,0 +1,29 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="app_name">ريموت بلوتوث Edge</string>
++    <string name="edge_panel_name">ريموت بلوتوث</string>
++    <string name="edge_panel_description">تحكم بالكمبيوتر أو التلفاز أو التابلت عبر البلوتوث مباشرة من لوحة Edge Panel الأصلية في سامسونج.</string>
++    <string name="edge_tab_remote">ريموت</string>
++    <string name="edge_tab_mouse">ماوس</string>
++    <string name="edge_quick_connect">اتصال بجهاز</string>
++    <string name="edge_open_full_trackpad">فتح لوحة اللمس الكاملة</string>
++    <string name="edge_status_connecting">جارٍ الاتصال…</string>
++    <string name="edge_status_connected_badge">متصل</string>
++    <string name="edge_status_tap_badge">اتصال</string>
++    <string name="edge_mouse_step_small">الخطوة: صغيرة (12 px)</string>
++    <string name="edge_mouse_step_medium">الخطوة: متوسطة (32 px)</string>
++    <string name="edge_mouse_step_large">الخطوة: كبيرة (72 px)</string>
++    <string name="edge_settings_title">لوحة Samsung Edge Panel</string>
++    <string name="edge_settings_open">فتح إعدادات Edge Panel</string>
++    <string name="edge_settings_status_enabled">مفعّلة ضمن لوحات Edge Panel الأصلية</string>
++    <string name="edge_settings_status_disabled">مثبّتة — فعّلها من الضبط ← الشاشة ← لوحات Edge ← اللوحات</string>
++    <string name="edge_settings_status_unsupported">متوفرة لأجهزة Samsung Galaxy الداعمة لـ Edge Panel</string>
++    <string name="devices">الأجهزة</string>
++    <string name="paired_devices">الأجهزة المقترنة</string>
++    <string name="pairing_a_device">إقران جهاز</string>
++    <string name="disconnect">قطع الاتصال</string>
++    <string name="connected_off">غير متصل</string>
++    <string name="connected_on">متصل بـ %1$s</string>
++    <string name="more_buttons">المزيد من الأزرار</string>
++    <string name="touchpad">لوحة اللمس</string>
++</resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 2b2cb89..5580af0 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -330,4 +330,23 @@
+     <string name="kotlin_serialization_id" translatable="false">org.jetbrains.kotlinx:kotlinx-serialization-json</string>
+     <string name="kotlin_serialization_url" translatable="false">https://github.com/Kotlin/kotlinx.serialization</string>
+ 
++
++    <!-- Samsung Edge Panel -->
++    <string name="edge_panel_name">BT Remote</string>
++    <string name="edge_panel_description">Control your PC, TV, or tablet over Bluetooth directly from Samsung Edge Panel.</string>
++    <string name="edge_tab_remote">Remote</string>
++    <string name="edge_tab_mouse">Mouse</string>
++    <string name="edge_quick_connect">Connect Device</string>
++    <string name="edge_open_full_trackpad">Open Full Trackpad</string>
++    <string name="edge_status_connecting">Connecting…</string>
++    <string name="edge_status_connected_badge">ON</string>
++    <string name="edge_status_tap_badge">Connect</string>
++    <string name="edge_mouse_step_small">Step: Small (12 px)</string>
++    <string name="edge_mouse_step_medium">Step: Medium (32 px)</string>
++    <string name="edge_mouse_step_large">Step: Large (72 px)</string>
++    <string name="edge_settings_title">Samsung Edge Panel</string>
++    <string name="edge_settings_open">Open Edge Panel Settings</string>
++    <string name="edge_settings_status_enabled">Active in Samsung Edge Panels</string>
++    <string name="edge_settings_status_disabled">Installed — enable in Settings → Display → Edge panels → Panels</string>
++    <string name="edge_settings_status_unsupported">Available on Samsung Galaxy devices with Edge Panels</string>
+ </resources>
+diff --git a/app/src/main/res/values/themes.xml b/app/src/main/res/values/themes.xml
+index bc5d0d6..ae4dc9d 100644
+--- a/app/src/main/res/values/themes.xml
++++ b/app/src/main/res/values/themes.xml
+@@ -1,4 +1,16 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+     <style name="Theme.BTRemote" parent="android:Theme.Material.Light.NoActionBar"/>
++
++    <style name="Theme.BTRemote.FloatingOverlay" parent="android:Theme.Material.Light.NoActionBar">
++        <item name="android:windowIsTranslucent">true</item>
++        <item name="android:windowBackground">@android:color/transparent</item>
++        <item name="android:windowContentOverlay">@null</item>
++        <item name="android:windowNoTitle">true</item>
++        <item name="android:windowIsFloating">false</item>
++        <item name="android:backgroundDimEnabled">true</item>
++        <item name="android:backgroundDimAmount">0.35</item>
++        <item name="android:statusBarColor">@android:color/transparent</item>
++        <item name="android:navigationBarColor">@android:color/transparent</item>
++    </style>
+ </resources>
+\ No newline at end of file
+diff --git a/app/src/main/res/xml/edge_single_plus.xml b/app/src/main/res/xml/edge_single_plus.xml
+new file mode 100644
+index 0000000..313d754
+--- /dev/null
++++ b/app/src/main/res/xml/edge_single_plus.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<cocktail-provider
++    previewImage="@drawable/edge_panel_preview"
++    label="@string/edge_panel_name"
++    description="@string/edge_panel_description"
++    cocktailWidth="550"
++    category="normal"
++    permitVisibilityChanged="true"
++    labelhide="true"
++    configure="com.atharok.btremote.presentation.activities.MainActivity" />
+diff --git a/app/src/test/java/com/atharok/btremote/presentation/edge/EdgePanelStateTest.kt b/app/src/test/java/com/atharok/btremote/presentation/edge/EdgePanelStateTest.kt
+new file mode 100644
+index 0000000..eb031bc
+--- /dev/null
++++ b/app/src/test/java/com/atharok/btremote/presentation/edge/EdgePanelStateTest.kt
+@@ -0,0 +1,61 @@
++package com.atharok.btremote.presentation.edge
++
++import com.atharok.btremote.R
++import com.atharok.btremote.domain.entities.settings.ThemeEntity
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class EdgePanelStateTest {
++
++    @Test
++    fun edgePanelTab_roundTripsAndDefaultsToRemote() {
++        assertEquals(EdgePanelTab.REMOTE, EdgePanelTab.fromKey("remote"))
++        assertEquals(EdgePanelTab.MOUSE, EdgePanelTab.fromKey("mouse"))
++        assertEquals(EdgePanelTab.DEVICES, EdgePanelTab.fromKey("devices"))
++        assertEquals(EdgePanelTab.REMOTE, EdgePanelTab.fromKey("unknown"))
++        assertEquals(EdgePanelTab.REMOTE, EdgePanelTab.fromKey(null))
++    }
++
++    @Test
++    fun edgeMouseStep_cyclesSmallMediumLarge() {
++        assertEquals(EdgeMouseStep.MEDIUM, EdgeMouseStep.SMALL.next())
++        assertEquals(EdgeMouseStep.LARGE, EdgeMouseStep.MEDIUM.next())
++        assertEquals(EdgeMouseStep.SMALL, EdgeMouseStep.LARGE.next())
++        assertEquals(EdgeMouseStep.MEDIUM, EdgeMouseStep.fromOrdinal(999))
++    }
++
++    @Test
++    fun themeResolver_respectsSystemLightDarkAndTrueBlack() {
++        assertFalse(EdgePanelThemeResolver.resolveDarkMode(ThemeEntity.LIGHT, systemInDarkMode = true))
++        assertTrue(EdgePanelThemeResolver.resolveDarkMode(ThemeEntity.DARK, systemInDarkMode = false))
++        assertTrue(EdgePanelThemeResolver.resolveDarkMode(ThemeEntity.SYSTEM, systemInDarkMode = true))
++        assertFalse(EdgePanelThemeResolver.resolveDarkMode(ThemeEntity.SYSTEM, systemInDarkMode = false))
++
++        val lightPalette = EdgePanelThemeResolver.buildPalette(
++            isDark = false,
++            useBlackForDark = true,
++            dynamicAccentColor = null
++        )
++        assertEquals(R.drawable.edge_bg_light, lightPalette.panelBgRes)
++        assertEquals(R.drawable.edge_btn_bg_light, lightPalette.buttonBgRes)
++
++        val darkPalette = EdgePanelThemeResolver.buildPalette(
++            isDark = true,
++            useBlackForDark = false,
++            dynamicAccentColor = null
++        )
++        assertEquals(R.drawable.edge_bg_dark, darkPalette.panelBgRes)
++        assertEquals(R.drawable.edge_btn_bg, darkPalette.buttonBgRes)
++
++        val oledPalette = EdgePanelThemeResolver.buildPalette(
++            isDark = true,
++            useBlackForDark = true,
++            dynamicAccentColor = 0xFF00AA88.toInt()
++        )
++        assertEquals(R.drawable.edge_bg_black, oledPalette.panelBgRes)
++        assertEquals(R.drawable.edge_btn_bg_black, oledPalette.buttonBgRes)
++        assertEquals(0xFF00AA88.toInt(), oledPalette.dynamicAccentColor)
++    }
++}
