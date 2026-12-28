@@ -89,11 +89,11 @@ jobs:
             Fork of [jqssun/android-bt-remote](https://github.com/jqssun/android-bt-remote) bringing full Bluetooth Classic HID Remote control directly into Samsung Galaxy's native **Edge Panels**.
 
             ### Features
-            - Native Samsung Galaxy Edge Panel (`CocktailBar` / One UI) with **no background blur** (`labelhide="true"`) and full edge-to-edge layout
+            - Native Samsung Galaxy Edge Panel (`CocktailBar` v2 / One UI) with `labelhide="true"`, crisp bitmap preview in Samsung's Panels picker, and full edge-to-edge layout
             - Independent Package ID (`io.github.jqssun.btremote.edge`) — installs alongside the original Bluetooth Remote app without conflict
             - Live Theme Sync with app Appearance settings (System / Light / Dark / True Black OLED / Dynamic Colors)
-            - Floating **Trackpad** overlay & floating **More Buttons** dialog
-            - High-contrast, larger icons & symbols across Remote, Mouse, and Devices tabs
+            - Floating **Trackpad** & **More Buttons** overlays with configurable **Background Blur (0%–100%)** slider in Settings
+            - Crisp, bold vector icons across Remote (including Enter & Backspace), Mouse, and Devices tabs
             - Arabic & English localized UI
 
             ### Install

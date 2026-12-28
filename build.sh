@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
-VERSION_CODE="9"
-VERSION_NAME="0.0.9-edge"
+VERSION_CODE="10"
+VERSION_NAME="0.0.10-edge"
 
 set -euo pipefail
 rm -rf .git/modules/src/rebase-apply
