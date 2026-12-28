@@ -67,12 +67,7 @@ jobs:
               -keyalg RSA -keysize 2048 -validity 10000 \
               -storepass android -keypass android \
               -dname "CN=BT Remote Edge, O=Android, C=US"
-            cat > local.properties <<EOF
-          storeFile=upload.jks
-          storePassword=android
-          keyAlias=btremoteedge
-          keyPassword=android
-          EOF
+            printf 'storeFile=upload.jks\nstorePassword=android\nkeyAlias=btremoteedge\nkeyPassword=android\n' > local.properties
           fi
 
       - name: Build & Test
