@@ -1,12 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ammarmohammed79 <ammarmohammed79@users.noreply.github.com>
-Date: Mon, 28 Dec 2026 23:47:24 +0000
-Subject: [PATCH] Add Samsung Galaxy Edge Panel support (v0.0.10-edge)
+Date: Tue, 29 Dec 2026 00:10:45 +0000
+Subject: [PATCH] Add Samsung Galaxy Edge Panel support (v0.0.11-edge)
 
-- Native Samsung CocktailBar v2 Edge Panel provider with labelhide support
-- Edge-to-edge Remote, Mouse, and Devices tabs with live theme sync
-- Vector Enter and Backspace icons and crisp PNG panel picker preview
-- Floating Trackpad and More Buttons overlays with configurable 0-100% Blur setting
 
 diff --git a/app/proguard-rules.pro b/app/proguard-rules.pro
 index 481bb43..5959969 100644
@@ -845,10 +841,10 @@ index 0000000..23e3e4d
 +}
 diff --git a/app/src/main/java/com/atharok/btremote/presentation/edge/EdgeFloatingOverlayActivity.kt b/app/src/main/java/com/atharok/btremote/presentation/edge/EdgeFloatingOverlayActivity.kt
 new file mode 100644
-index 0000000..a58b295
+index 0000000..264be47
 --- /dev/null
 +++ b/app/src/main/java/com/atharok/btremote/presentation/edge/EdgeFloatingOverlayActivity.kt
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,318 @@
 +package com.atharok.btremote.presentation.edge
 +
 +import android.content.Context
@@ -1051,6 +1047,7 @@ index 0000000..a58b295
 +                ),
 +            shape = RoundedCornerShape(28.dp),
 +            color = MaterialTheme.colorScheme.surfaceColorAtElevation(surfaceElevationMedium()),
++            contentColor = MaterialTheme.colorScheme.onSurface,
 +            tonalElevation = 6.dp,
 +            shadowElevation = 16.dp
 +        ) {
@@ -1114,6 +1111,7 @@ index 0000000..a58b295
 +                ),
 +            shape = RoundedCornerShape(24.dp),
 +            color = MaterialTheme.colorScheme.background,
++            contentColor = MaterialTheme.colorScheme.onBackground,
 +            tonalElevation = 6.dp,
 +            shadowElevation = 14.dp
 +        ) {
