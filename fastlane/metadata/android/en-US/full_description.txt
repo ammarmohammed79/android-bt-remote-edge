@@ -1,12 +1,9 @@
-Remote turns any Android device into a Bluetooth (Classic) HID keyboard, mouse, and trackpad for all platforms that accept generic Bluetooth input. 
-The following platforms are supported:
-- Android 4 and later
-- Android TV, Google TV, and Fire OS
-- ChromeOS
-- iOS 13 (iPadOS 13) and later
-- iOS 4 and later (keyboard only)
-- tvOS 9.2 and later
-- Mac OS X 10.3 and later
-- Linux kernel 2.6 and later
-- SteamOS
-- Windows XP Service Pack 2 and later
+BT Remote Edge is a Samsung Galaxy Edge Panel edition of Bluetooth HID Remote. It turns your Samsung Galaxy phone into a serverless Bluetooth Classic HID keyboard, mouse, trackpad, and media remote right inside Samsung's native Edge Panels.
+
+Features:
+- Native Samsung Galaxy Edge Panel (CocktailBar v2 / One UI) with crisp preview and full edge-to-edge layout
+- Independent package ID (io.github.jqssun.btremote.edge) — installs side-by-side with the original Bluetooth Remote app
+- Live Theme Sync with app Appearance settings (System, Light, Dark, True Black OLED, Dynamic Colors)
+- Remote, Mouse, and Devices tabs directly inside the Edge Panel
+- Floating Trackpad and Floating More Buttons overlays with configurable Background Blur (0%-100%)
+- Works with Windows, macOS, Linux, SteamOS, ChromeOS, Android TV, iOS/iPadOS, and tvOS with no companion app required

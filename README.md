@@ -8,18 +8,25 @@
 
 It turns your Samsung Galaxy phone into a native **Bluetooth Classic HID** keyboard, mouse, trackpad, and media remote that lives right alongside Samsung's built-in **Edge Panels** — with zero companion software required on your PC, Mac, iPad, iPhone, Linux, SteamOS, or Smart TV.
 
+## Screenshots
+
+| Remote Edge Panel | Mouse Edge Panel | Floating More Buttons | Floating Touchpad |
+| :---: | :---: | :---: | :---: |
+| ![Remote Edge Panel](https://raw.githubusercontent.com/ammarmohammed79/android-bt-remote-edge/main/screenshots/01-edge-remote-tab.jpg) | ![Mouse Edge Panel](https://raw.githubusercontent.com/ammarmohammed79/android-bt-remote-edge/main/screenshots/02-edge-mouse-tab.jpg) | ![Floating More Buttons](https://raw.githubusercontent.com/ammarmohammed79/android-bt-remote-edge/main/screenshots/03-floating-more-buttons.jpg) | ![Floating Touchpad](https://raw.githubusercontent.com/ammarmohammed79/android-bt-remote-edge/main/screenshots/04-floating-touchpad.jpg) |
+
 ## Highlights
 
-- **Native Samsung Galaxy Edge Panel (`CocktailBar` / One UI)** — appears directly in **Settings → Display → Edge panels → Panels** with no background blur (`labelhide="true"`) and full edge-to-edge layout.
+- **Native Samsung Galaxy Edge Panel (`CocktailBar` v2 / One UI)** — appears directly in **Settings → Display → Edge panels → Panels** with a crisp preview, `labelhide="true"`, and full edge-to-edge layout.
 - **Independent Package ID (`io.github.jqssun.btremote.edge`)** — installs cleanly side-by-side with the original `Bluetooth Remote` app with no conflict.
 - **Live Theme Sync** — automatically matches the app's Appearance settings (**System**, **Light**, **Dark**, **True Black OLED**, and **Android 12+ Dynamic Colors**).
 - **3 Built-In Edge Panel Tabs**:
-  - **Remote**: Media controls, D-Pad + OK, Back/Home/Menu, Volume/Mute/Power, quick PC keys (`ESC`, `TAB`, `SPACE`, `⌫`, `↵`), and a **More Buttons** launcher.
+  - **Remote**: Media controls, D-Pad + OK, Back/Home/Menu, Volume/Mute/Power, quick PC keys (`ESC`, `TAB`, `SPACE`, vector Backspace & Enter), and a **More Buttons** launcher.
   - **Mouse**: Step-cursor controls with adjustable speed, LMB/MID/RMB clicks, Scroll Up/Down, Page Up/Down, and a **Full Trackpad** launcher.
   - **Devices**: One-tap connect/disconnect for paired Bluetooth devices right from the Edge Panel.
-- **Floating Overlays**:
+- **Floating Overlays with Configurable Blur (0%–100%)**:
   - **Floating Trackpad** popup (tap *Open Full Trackpad*) over your current screen without launching the full app.
-  - **Floating More Buttons** dialog (tap *More Buttons*) for Play, Pause, Stop, Repeat, Rewind/Forward, Captions, Screenshot, Brightness, and Color keys.
+  - **Floating More Buttons** overlay (tap *More Buttons*) for Play, Pause, Stop, Repeat, Rewind/Forward, Captions, Screenshot, Brightness, and Color keys.
+  - Adjustable **Background Blur (0%–100%)** slider in Settings (`0%` keeps the screen completely clear).
 - **Bilingual Support** — English and Arabic (`ar` / `ar-SA`) Edge Panel labels.
 
 ## Install
