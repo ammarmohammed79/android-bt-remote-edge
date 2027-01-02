@@ -88,12 +88,21 @@ jobs:
 
             Fork of [jqssun/android-bt-remote](https://github.com/jqssun/android-bt-remote) bringing full Bluetooth Classic HID Remote control directly into Samsung Galaxy's native **Edge Panels**.
 
+            ### Screenshots
+
+            | Remote Edge Panel | Mouse Edge Panel | Floating More Buttons | Floating Touchpad |
+            | :---: | :---: | :---: | :---: |
+            | ![Remote Edge Panel](https://raw.githubusercontent.com/ammarmohammed79/android-bt-remote-edge/main/screenshots/01-edge-remote-tab.jpg) | ![Mouse Edge Panel](https://raw.githubusercontent.com/ammarmohammed79/android-bt-remote-edge/main/screenshots/02-edge-mouse-tab.jpg) | ![Floating More Buttons](https://raw.githubusercontent.com/ammarmohammed79/android-bt-remote-edge/main/screenshots/03-floating-more-buttons.jpg) | ![Floating Touchpad](https://raw.githubusercontent.com/ammarmohammed79/android-bt-remote-edge/main/screenshots/04-floating-touchpad.jpg) |
+
             ### Features
+            - Upgraded core engine to **Atharok/BtRemote 1.14.0** (mouse fixes, show over lock screen option, game controller navigation, updated Android SDK)
             - Native Samsung Galaxy Edge Panel (`CocktailBar` v2 / One UI) with `labelhide="true"`, crisp bitmap preview in Samsung's Panels picker, and full edge-to-edge layout
             - Independent Package ID (`io.github.jqssun.btremote.edge`) — installs alongside the original Bluetooth Remote app without conflict
             - Live Theme Sync with app Appearance settings (System / Light / Dark / True Black OLED / Dynamic Colors)
-            - Floating **Trackpad** & **More Buttons** overlays with configurable **Background Blur (0%–100%)** slider in Settings
-            - Crisp, bold vector icons across Remote (including Enter & Backspace), Mouse, and Devices tabs
+            - **Floating Keyboard**, **Floating Trackpad**, & **Floating More Buttons** overlays with configurable **Background Blur (0%–100%)** slider in Settings
+            - **Quick TV & PC Shortcuts** (`CH-`, `CH+`, `Alt+Tab`, `Ctrl+C/V/Z/A/W`, `Win`, `Win+D`, `F11`)
+            - **Edge Panel Haptic Feedback** toggle & **Use Enter for Selection** support on Edge `OK` button
+            - Persistent release signing key for seamless in-place updates via **Komi Store**
             - Arabic & English localized UI
 
             ### Install
